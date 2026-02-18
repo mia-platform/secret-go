@@ -1,0 +1,19 @@
+version: "0.2"
+language: en,en-GB,en-US
+useGitignore: true
+allowCompoundWords: true
+words:
+  - stretchr
+  - Println
+  - Unmarshal
+ignoreWords:
+  - GOBIN
+  - GOARM
+  - GOARCH
+  - GOLANGCI
+  - GOMOD
+files:
+  - '**/*.go'
+  - '**/*.md'
+  - '**/*.mk'
+  - Makefile
