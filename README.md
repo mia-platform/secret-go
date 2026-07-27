@@ -2,8 +2,6 @@
 
 Go library for deserializing secrets from various sources (plain text, environment variables, or files) with support for multiple encodings.
 
-This is a Go port of the Rust [secret-go](https://github.com/mia-platform/secret-go) library.
-
 ## Features
 
 - **Plain text secrets**: Direct string values
@@ -54,7 +52,3 @@ func main() {
     fmt.Println(config.APIKey.Read()) // "my-secret-value"
 }
 ```
-
-## License
-
-This library follows the same license as the original Rust implementation.
