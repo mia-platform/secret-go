@@ -1,3 +1,6 @@
+// Copyright Mia srl
+// SPDX-License-Identifier: AGPL-3.0-only or Commercial
+
 package secret
 
 import (
@@ -155,8 +158,8 @@ func TestSecretMarshalJSON(t *testing.T) {
 		{
 			name: "plain secret",
 			secret: Secret{
-				Type:    SecretTypePlain,
-				content: "my-secret",
+				Type:  SecretTypePlain,
+				value: valueOf("my-secret"),
 			},
 			expected: `"my-secret"`,
 		},
@@ -207,8 +210,8 @@ func TestSecretString(t *testing.T) {
 		{
 			name: "plain secret",
 			secret: Secret{
-				Type:    SecretTypePlain,
-				content: "my-secret",
+				Type:  SecretTypePlain,
+				value: valueOf("my-secret"),
 			},
 			expected: "[REDACTED]",
 		},
@@ -218,7 +221,7 @@ func TestSecretString(t *testing.T) {
 				Type: SecretTypeEnv,
 				Key:  "MY_VAR",
 			},
-			expected: `type: "env", key: "MY_VAR"`,
+			expected: "[REDACTED]",
 		},
 		{
 			name: "file secret",
@@ -227,7 +230,7 @@ func TestSecretString(t *testing.T) {
 				Path: "/path/to/file",
 				Key:  "MY_KEY",
 			},
-			expected: `type: "file", path: "/path/to/file", key: "MY_KEY"`,
+			expected: "[REDACTED]",
 		},
 	}
 
@@ -618,7 +621,7 @@ func TestSecretStringEdgeCases(t *testing.T) {
 		Type: SecretTypeFile,
 		Path: "/path/to/file",
 	}
-	require.Equal(t, `type: "file", path: "/path/to/file", key: ""`, fileSecret.String())
+	require.Equal(t, "[REDACTED]", fileSecret.String())
 
 	unknownSecret := Secret{Type: "unknown"}
 	require.Equal(t, "[REDACTED]", unknownSecret.String())
@@ -666,7 +669,7 @@ func TestGetKeyFromINIParseError(t *testing.T) {
 
 func TestSecretZeroValueRead(t *testing.T) {
 	var secret Secret
-	require.Equal(t, "", secret.Read())
+	require.Empty(t, secret.Read())
 }
 
 func TestSecretUnmarshalReusedTarget(t *testing.T) {

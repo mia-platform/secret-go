@@ -1,3 +1,6 @@
+// Copyright Mia srl
+// SPDX-License-Identifier: AGPL-3.0-only or Commercial
+
 package secret
 
 import (
@@ -5,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,9 +21,12 @@ type Encoding string
 var (
 	ErrDecodeFailed        = errors.New("failed to decode secret content")
 	ErrExtractKeyFailed    = errors.New("failed to extract key from file")
+	ErrFileTooLarge        = errors.New("secret file is too large")
 	ErrInvalidEnv          = errors.New("invalid environment variable for secret")
 	ErrInvalidKeyPath      = errors.New("invalid key path")
 	ErrInvalidSecretType   = errors.New("missing or invalid secret type")
+	ErrMarshalLiteral      = errors.New("a plain secret value is not written as JSON")
+	ErrNotRegularFile      = errors.New("secret file is not a regular file")
 	ErrUnmarshallEnv       = errors.New("failed to unmarshal env secret")
 	ErrUnmarshallFile      = errors.New("failed to unmarshal file secret")
 	ErrUnmarshallSecret    = errors.New("failed to unmarshal secret")
@@ -41,7 +46,14 @@ const (
 	SecretTypePlain SecretType = "plain"
 )
 
-// Secret represents a secret that can be loaded from various sources
+// Secret represents a secret that can be loaded from various sources. Its value is read while it
+// is decoded from JSON.
+//
+// Printing a Secret with the fmt package gives "[REDACTED]". The value is not reachable by
+// reflection-based printers and diff tools; it is still in the memory of the process, so this does
+// not protect it from the unsafe package, debuggers or memory dumps. A Secret is not comparable
+// with ==, and reflect.DeepEqual reports two Secrets that hold a value as different: compare the
+// exported fields and the result of Read instead.
 type Secret struct {
 	// Type indicates how the secret is stored
 	Type SecretType `json:"type,omitempty"`
@@ -55,161 +67,127 @@ type Secret struct {
 	// Encoding specifies how the secret is encoded
 	Encoding *Encoding `json:"encoding,omitempty"`
 
-	// content holds the actual secret value (not exported)
-	content string
+	// value returns the secret value, and is nil for an empty one. The value is captured by a
+	// closure because reflection cannot reach the variables a closure captures: printers and diff
+	// tools that walk unexported fields and follow pointers (fmt does so for a Secret in an
+	// unexported field, without calling Format) never see it. Copies of a Secret share the
+	// closure; UnmarshalJSON replaces it instead of changing what it returns.
+	value func() string
 }
 
 // Read returns the secret content
 func (s *Secret) Read() string {
-	return s.content
-}
-
-// String implements fmt.Stringer, returning a redacted representation
-func (s *Secret) String() string {
-	switch s.Type {
-	case SecretTypePlain:
-		return "[REDACTED]"
-	case SecretTypeEnv:
-		return fmt.Sprintf(`type: "env", key: "%s"`, s.Key)
-	case SecretTypeFile:
-		return fmt.Sprintf(`type: "file", path: "%s", key: "%s"`, s.Path, s.Key)
-	default:
-		return "[REDACTED]"
+	if s.value == nil {
+		return ""
 	}
+	return s.value()
 }
 
-// MarshalJSON implements json.Marshaler
+// MarshalJSON implements json.Marshaler. A plain secret is written as its value; an env or file
+// secret is written as its reference object, without the value.
 func (s *Secret) MarshalJSON() ([]byte, error) {
 	switch s.Type {
 	case SecretTypePlain, "":
-		return json.Marshal(s.content)
-	case SecretTypeEnv:
-		m := map[string]any{
-			"type": "env",
-			"key":  s.Key,
-		}
-		if s.Encoding != nil {
-			m["encoding"] = *s.Encoding
-		}
-		return json.Marshal(m)
-	case SecretTypeFile:
-		m := map[string]any{
-			"type": "file",
-			"path": s.Path,
-		}
-		if s.Key != "" {
-			m["key"] = s.Key
-		}
-		if s.Encoding != nil {
-			m["encoding"] = *s.Encoding
-		}
-		return json.Marshal(m)
+		return json.Marshal(s.Read())
+	case SecretTypeEnv, SecretTypeFile:
+		return marshalReference(s.Type, s.Key, s.Path, s.Encoding)
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrInvalidSecretType, s.Type)
 	}
 }
 
-// UnmarshalJSON implements json.Unmarshaler
+// UnmarshalJSON implements json.Unmarshaler. The Secret is replaced as a whole, so nothing of a
+// value decoded into it before is kept; on error it is left unchanged.
 func (s *Secret) UnmarshalJSON(data []byte) error {
+	decoded, err := decodeSecret(data)
+	if err != nil {
+		return err
+	}
+
+	*s = decoded
+	return nil
+}
+
+// decodeSecret decodes a plain string or a reference object, and reads the value of a reference.
+func decodeSecret(data []byte) (Secret, error) {
 	// Try to unmarshal as a plain string first
 	var plain string
 	if err := json.Unmarshal(data, &plain); err == nil {
-		s.Type = SecretTypePlain
-		s.content = plain
-		return nil
+		return Secret{Type: SecretTypePlain, value: valueOf(plain)}, nil
 	}
 
 	// Otherwise, unmarshal as an object
 	var raw map[string]any
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("%w: %s", ErrUnmarshallSecret, err.Error())
+		return Secret{}, fmt.Errorf("%w: %s", ErrUnmarshallSecret, err.Error())
 	}
 
 	// Determine the type
-	typeVal, ok := raw["type"].(string)
+	typeVal, ok := raw[fieldType].(string)
 	if !ok {
-		return ErrInvalidSecretType
+		return Secret{}, ErrInvalidSecretType
 	}
 
-	s.Type = SecretType(typeVal)
+	decoded := Secret{Type: SecretType(typeVal)}
 
 	// Parse encoding if present
-	if encodingVal, ok := raw["encoding"].(string); ok {
+	if encodingVal, ok := raw[fieldEncoding].(string); ok {
 		enc := Encoding(encodingVal)
-		s.Encoding = &enc
+		decoded.Encoding = &enc
 	}
 
-	switch s.Type {
+	var err error
+	switch decoded.Type {
 	case SecretTypeEnv:
-		return s.unmarshalEnv(raw)
+		err = decoded.unmarshalEnv(raw)
 	case SecretTypeFile:
-		return s.unmarshalFile(raw)
+		err = decoded.unmarshalFile(raw)
 	default:
-		return fmt.Errorf("%w: %s", ErrInvalidSecretType, s.Type)
+		err = fmt.Errorf("%w: %s", ErrInvalidSecretType, decoded.Type)
 	}
+	if err != nil {
+		return Secret{}, err
+	}
+
+	return decoded, nil
 }
 
 // unmarshalEnv loads a secret from the environment based on the provided raw JSON object.
 func (s *Secret) unmarshalEnv(raw map[string]any) error {
-	key, ok := raw["key"].(string)
+	key, ok := raw[fieldKey].(string)
 	if !ok {
 		return fmt.Errorf("%w: %w", ErrUnmarshallEnv, ErrInvalidKeyPath)
 	}
 	s.Key = key
 
-	// Read from environment variable
-	content, exists := os.LookupEnv(key)
-	if !exists {
-		return fmt.Errorf("%w: %w key %s", ErrUnmarshallEnv, ErrInvalidEnv, key)
-	}
-
-	// Decode if necessary
-	decoded, err := decode(content, s.Encoding)
+	content, err := readEnv(key, s.Encoding)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrUnmarshallEnv, err)
+		return err
 	}
 
-	s.content = decoded
+	s.value = valueOf(content)
 	return nil
 }
 
 // unmarshalFile loads a secret from a file based on the provided raw JSON object.
 func (s *Secret) unmarshalFile(raw map[string]any) error {
-	path, ok := raw["path"].(string)
+	path, ok := raw[fieldPath].(string)
 	if !ok {
 		return fmt.Errorf("%w: %w", ErrUnmarshallFile, ErrInvalidKeyPath)
 	}
 	s.Path = path
 
 	// Optional key field
-	if keyVal, ok := raw["key"].(string); ok {
+	if keyVal, ok := raw[fieldKey].(string); ok {
 		s.Key = keyVal
 	}
 
-	// Read file content
-	content, err := os.ReadFile(s.Path)
+	content, err := readFile(s.Path, s.Key, s.Encoding, fileOptions{maxSize: DefaultMaxFileSize})
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrUnmarshallFile, err)
+		return err
 	}
 
-	contentStr := string(content)
-
-	// If key is specified, extract it from the file
-	if s.Key != "" {
-		extracted, err := getKeyFromFile(s.Path, contentStr, s.Key)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrUnmarshallFile, ErrExtractKeyFailed)
-		}
-		contentStr = extracted
-	}
-
-	// Decode if necessary
-	decoded, err := decode(contentStr, s.Encoding)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrUnmarshallFile, err)
-	}
-
-	s.content = decoded
+	s.value = valueOf(content)
 	return nil
 }
 
@@ -244,9 +222,18 @@ func getKeyFromFile(path, content, key string) (string, error) {
 	}
 }
 
+// iniLoadOptions makes the parser return a value as it is written after the delimiter, apart from
+// the surrounding white space: "#" and ";" inside a value are part of it, surrounding quotes are
+// kept, and a trailing backslash does not join the next line.
+var iniLoadOptions = ini.LoadOptions{
+	IgnoreInlineComment:     true,
+	PreserveSurroundedQuote: true,
+	IgnoreContinuation:      true,
+}
+
 // getKeyFromINI extracts a key from an INI formatted string
 func getKeyFromINI(content, key string) (string, error) {
-	cfg, err := ini.Load([]byte(content))
+	cfg, err := ini.LoadSources(iniLoadOptions, []byte(content))
 	if err != nil {
 		return "", fmt.Errorf("failed to parse as INI: %w", err)
 	}
@@ -257,7 +244,8 @@ func getKeyFromINI(content, key string) (string, error) {
 		return "", fmt.Errorf("key '%s' not found in INI file", key)
 	}
 
-	return section.Key(key).String(), nil
+	// Value returns the text of the file, while String would expand "%(name)s" from other keys.
+	return section.Key(key).Value(), nil
 }
 
 // getKeyFromJSON extracts a key from a JSON string using a path like "key1.[0].key2"
