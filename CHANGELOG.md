@@ -45,6 +45,8 @@ The format is based on Keep a Changelog (but simplified), and this project aims 
   variable name, path and key: a reference tells a reader of the logs where the secret is, so it is kept out of
   printed output. `Ref` prints the same way.
 - Add `docs/secret.schema.json`, a JSON Schema of the accepted formats.
+- **Breaking change:** the module requires Go 1.27. Update `gopkg.in/ini.v1` to v1.68.0 and, for the tests,
+  `github.com/stretchr/testify` to v1.12.1.
 
 ## 0.1.0
 
