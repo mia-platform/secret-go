@@ -1,16 +1,12 @@
 module github.com/mia-platform/secret-go
 
-go 1.25
+go 1.27.0
 
-toolchain go1.25.7
-
-require (
-	github.com/stretchr/testify v1.11.1
-	gopkg.in/ini.v1 v1.67.1
-)
+toolchain go1.27.4
 
 require (
-	github.com/davecgh/go-spew v1.1.1 // indirect
-	github.com/pmezard/go-difflib v1.0.0 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
+	github.com/stretchr/testify v1.12.1
+	gopkg.in/ini.v1 v1.68.0
 )
+
+require go.yaml.in/yaml/v3 v3.0.6 // indirect

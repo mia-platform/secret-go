@@ -123,3 +123,30 @@ json.Unmarshal([]byte(jsonData), &config)
 
 fmt.Println(config.APIKey.Read()) // "db-pass"
 ```
+
+## Reference Resolved Later
+
+```go
+type LazyConfig struct {
+    APIKey secret.Ref `json:"api_key"`
+}
+
+// File: /run/secrets/example-token
+// Content: my-file-secret followed by a newline
+
+jsonData := `{
+    "api_key": {
+        "type": "file",
+        "path": "/run/secrets/example-token"
+    }
+}`
+
+var config LazyConfig
+json.Unmarshal([]byte(jsonData), &config) // checks the shape only, the file is not opened
+
+fmt.Println(config.APIKey.Read()) // "" (not resolved yet)
+
+config.APIKey.Resolve(secret.TrimNewline())
+fmt.Println(config.APIKey.Read()) // "my-file-secret"
+fmt.Println(config.APIKey)        // [REDACTED]
+```

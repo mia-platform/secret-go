@@ -1,0 +1,30 @@
+version: 2
+
+updates:
+# keep the pinned github actions up to date
+- package-ecosystem: github-actions
+  directory: /
+  schedule:
+    interval: monthly
+    timezone: Europe/Rome
+  groups:
+    minor-actions-dependencies:
+      update-types:
+      - minor
+      - patch
+  commit-message:
+    include: scope
+    prefix: ci
+
+# open go modules pull requests only for security updates
+- package-ecosystem: gomod
+  directory: /
+  open-pull-requests-limit: 0
+  rebase-strategy: auto
+  schedule:
+    interval: daily
+    time: "07:00"
+    timezone: Europe/Rome
+  commit-message:
+    include: scope
+    prefix: chore
