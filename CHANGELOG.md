@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog (but simplified), and this project aims to follow Semantic Versioning once it is published.
 
-## Unreleased
+## 0.2.0
 
 - Add `Ref`, a secret that accepts the same JSON formats as `Secret` but only checks the shape while it is
   decoded, rejecting unknown keys; `Resolve` reads the environment variable or the file later, with the same

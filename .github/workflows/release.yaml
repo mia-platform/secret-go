@@ -1,0 +1,22 @@
+name: Release
+on:
+  push:
+    tags:
+    - "v*"
+
+permissions: {}
+
+jobs:
+  release:
+    name: Draft Release
+    runs-on: ubuntu-latest
+    # Only run on the main repository, not on forks
+    if: github.repository == 'mia-platform/secret-go'
+    permissions:
+      contents: write
+    steps:
+    - name: Create draft release
+      uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      with:
+        generate_release_notes: true
+        draft: true
