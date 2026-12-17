@@ -13,7 +13,8 @@
 // reads the value later, when Resolve is called.
 //
 // Both types print as "[REDACTED]" with the fmt package. Unexported struct
-// fields and tools that dump values by reflection show the reference of a
-// secret, but not its value, and JSON output is not redacted: see the
+// fields, a nested pointer printed with a verb that pointers do not support
+// (such as %s) and tools that dump values by reflection show the reference of
+// a secret, but not its value, and JSON output is not redacted: see the
 // documentation of the repository for what is and is not redacted.
 package secret

@@ -105,6 +105,10 @@ Redaction covers the `fmt` package: values, pointers, exported struct fields, ma
 
 - **Unexported struct fields**: `fmt` reads them by reflection, without calling any method. A `Secret` or a
   `Ref` there is printed with its reference (variable name, file path, key), but without its value.
+- **Nested pointers with a verb pointers do not support**: when `fmt` reaches a secret through a pointer
+  nested in the value being printed, with a verb such as `%s` or `%q`, it reports a bad verb and prints the
+  pointed-to value by reflection, with the reference of the secret but without its value. `go vet` reports
+  these calls when the format string is a constant.
 - **JSON output**: `Secret.MarshalJSON` writes the value of a plain secret when it is called through a pointer,
   and both types write the reference of an env or file secret. Marshalling a plain `Ref` is an error.
 - **Dump tools that bypass methods**, for example the diff testify prints when an assertion fails: they show

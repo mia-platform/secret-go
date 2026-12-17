@@ -36,7 +36,9 @@ func (s Secret) GoString() string {
 // Format implements fmt.Formatter, so that the verbs fmt passes to it (%v, %+v, %#v, %s, %x,
 // %d...) print "[REDACTED]", quoted for %q, also when the Secret is held by value in an exported
 // field of a struct. Width and flags are ignored. fmt does not call Format for %T and %p, for a
-// nil pointer, which it prints as "<nil>", or for unexported struct fields.
+// nil pointer, which it prints as "<nil>", for unexported struct fields, or when it reaches the
+// secret through a pointer nested in the value being printed with a verb that pointers do not
+// support, such as %s or %q: it then prints the reference by reflection, without the value.
 func (s Secret) Format(f fmt.State, verb rune) {
 	writeRedacted(f, verb)
 }
@@ -55,7 +57,9 @@ func (r Ref) GoString() string {
 // Format implements fmt.Formatter, so that the verbs fmt passes to it (%v, %+v, %#v, %s, %x,
 // %d...) print "[REDACTED]", quoted for %q, also when the Ref is held by value in an exported
 // field of a struct. Width and flags are ignored. fmt does not call Format for %T and %p, for a
-// nil pointer, which it prints as "<nil>", or for unexported struct fields.
+// nil pointer, which it prints as "<nil>", for unexported struct fields, or when it reaches the
+// secret through a pointer nested in the value being printed with a verb that pointers do not
+// support, such as %s or %q: it then prints the reference by reflection, without the value.
 func (r Ref) Format(f fmt.State, verb rune) {
 	writeRedacted(f, verb)
 }
