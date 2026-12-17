@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog (but simplified), and this project aims to follow Semantic Versioning once it is published.
 
+## 0.2.1
+
+- Document that a `Secret` or a `Ref` reached through a pointer nested in the value being printed, with a
+  verb that pointers do not support (such as `%s` or `%q`), is printed by `fmt` by reflection: the reference
+  is shown, the value is not. `go vet` reports these calls when the format string is a constant.
+
 ## 0.2.0
 
 - Add `Ref`, a secret that accepts the same JSON formats as `Secret` but only checks the shape while it is

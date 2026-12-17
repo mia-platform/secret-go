@@ -274,3 +274,84 @@ func TestSecretInUnexportedFieldPrintsNoValue(t *testing.T) {
 	require.Contains(t, printed, envVariable, "the reference of an unexported Secret is printed")
 	require.Contains(t, printed, fileKey, "the reference of an unexported Secret is printed")
 }
+
+// When fmt reaches a secret through a pointer nested in the value being printed, and the verb is
+// one a pointer does not support, fmt reports a bad verb and prints the pointed-to value by
+// reflection without calling any method: the reference is shown, the value is not. %v and %+v print
+// only the address of the nested pointer. If this test fails because fmt changed, the sentence that
+// documents this case in docs/documentation.md and README.md can be removed.
+func TestRedactionNestedPointerBadVerb(t *testing.T) {
+	fixture := newRedactionFixture(t)
+
+	type secretConnection struct {
+		Token Secret
+	}
+	type refConnection struct {
+		Token Ref
+	}
+	type secretSettings struct {
+		Name string
+		Conn *secretConnection
+	}
+	type refSettings struct {
+		Name string
+		Conn *refConnection
+	}
+
+	const orgName = "my-org"
+	path := fixture.fileSecret.Path
+	tests := []struct {
+		name       string
+		value      any
+		references []string
+	}{
+		{
+			name:       "env secret",
+			value:      secretSettings{Name: orgName, Conn: &secretConnection{Token: fixture.envSecret}},
+			references: []string{envVariable},
+		},
+		{
+			name:       "file secret",
+			value:      secretSettings{Name: orgName, Conn: &secretConnection{Token: fixture.fileSecret}},
+			references: []string{path, fileKey},
+		},
+		{
+			name:       "env ref",
+			value:      refSettings{Name: orgName, Conn: &refConnection{Token: fixture.envRef}},
+			references: []string{envVariable},
+		},
+		{
+			name:       "file ref",
+			value:      refSettings{Name: orgName, Conn: &refConnection{Token: fixture.fileRef}},
+			references: []string{path, fileKey},
+		},
+	}
+
+	// The verbs come from slices, so that go vet does not report the calls as having arguments of
+	// the wrong type, which it does for a constant format string.
+	badVerbs := []string{"%s", "%q"}
+	addressVerbs := []string{"%v", "%+v"}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			for _, verb := range badVerbs {
+				printed := fmt.Sprintf(verb, test.value)
+				require.Contains(t, printed, "%!"+verb[1:]+"(", verb)
+				for _, text := range test.references {
+					require.Contains(t, printed, text, verb)
+				}
+				for _, text := range withHex(fixture.values) {
+					require.NotContains(t, printed, text, verb)
+				}
+			}
+
+			for _, verb := range addressVerbs {
+				printed := fmt.Sprintf(verb, test.value)
+				require.Contains(t, printed, "0x", verb)
+				for _, text := range withHex(append(append([]string{}, fixture.values...), test.references...)) {
+					require.NotContains(t, printed, text, verb)
+				}
+			}
+		})
+	}
+}

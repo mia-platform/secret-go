@@ -268,9 +268,10 @@ same sentinels as `Secret.UnmarshalJSON`; `ErrMarshalLiteral` is returned by `Re
 ## Redaction
 
 Redaction covers the `fmt` package, where a secret prints as `[REDACTED]`. Where methods are not called (an
-unexported struct field, tools that dump values by reflection), the reference of a secret is printed, but not
-its value. JSON output is not redacted. Keep configurations that hold secrets out of JSON loggers and dump
-tools; the sections below say what each case prints.
+unexported struct field, a nested pointer printed with a verb that pointers do not support, tools that dump
+values by reflection), the reference of a secret is printed, but not its value. JSON output is not redacted.
+Keep configurations that hold secrets out of JSON loggers and dump tools; the sections below say what each
+case prints.
 
 ### Printing
 
@@ -291,10 +292,33 @@ The exceptions, where `fmt` does not call `Format`:
 - Width and flags are ignored: `%20v` and `%-20s` print `[REDACTED]` without padding
 - A secret in an unexported struct field is printed by reflection (see
   [Unexported Fields and Reflection](#unexported-fields-and-reflection))
+- When `fmt` reaches a secret through a pointer nested in the value being printed, and the verb is one a
+  pointer does not support (such as `%s` or `%q`), `fmt` reports a bad verb and prints the pointed-to value by
+  reflection without calling any `Format` or `String` method. The output shows the reference (type, variable
+  name, path, key and encoding) but never the value. `go vet` reports these calls when the format string is a
+  constant. `%v` and `%+v` print the address of the nested pointer instead, and a secret held by value or
+  printed at the top level prints `[REDACTED]` with every verb
 
-Neither the value nor the reference is printed: a variable name, a file path or a key tells a reader of the
-logs where the secret is, so it is kept out of printed output too. To show which reference a setting uses,
-print its exported fields (`Type`, `Key`, `Path`) on purpose.
+For example, with `token` a resolved `Ref` that reads a whole file:
+
+```go
+type Connection struct {
+    Token secret.Ref
+}
+
+type Settings struct {
+    Org  string
+    Conn *Connection
+}
+
+settings := Settings{Org: "my-org", Conn: &Connection{Token: token}}
+fmt.Printf("%v\n", settings) // {my-org 0xc000010030}
+fmt.Printf("%s\n", settings) // {my-org %!s(*main.Connection=&{{file  /run/secrets/my-token <nil> 0x1009a3a50}})}
+```
+
+Outside these exceptions, neither the value nor the reference is printed: a variable name, a file path or a
+key tells a reader of the logs where the secret is, so it is kept out of printed output too. To show which
+reference a setting uses, print its exported fields (`Type`, `Key`, `Path`) on purpose.
 
 ### Unexported Fields and Reflection
 
@@ -371,7 +395,9 @@ Other file system errors wrap `ErrUnmarshallFile` and the `*fs.PathError` return
 - The actual secret content is not exported; `Read` is the way to get the value
 - The `fmt` package prints `[REDACTED]` for a secret, without its value or reference, when it is a value, a
   pointer, an exported struct field or an element of a map or a slice. A secret in an unexported struct field
-  is printed by reflection, with its reference but without its value (see [Redaction](#redaction))
+  is printed by reflection, with its reference but without its value, and so is a secret reached through a
+  pointer nested in the value being printed when the verb is one a pointer does not support, such as `%s` or
+  `%q` (see [Redaction](#redaction))
 - JSON output is not redacted: references are written for both types, and `Secret.MarshalJSON` writes the
   value of a plain secret. `Ref.MarshalJSON` never writes a value
 - Tools that print values without calling their methods, such as dump tools and the diffs of test libraries,
