@@ -47,25 +47,20 @@ const (
 )
 
 // Secret represents a secret that can be loaded from various sources. Its value is read while it
-// is decoded from JSON.
+// is decoded from JSON, which is the only way to build a Secret holding one; Type, Key, Path and
+// Encoding return its reference.
 //
-// Printing a Secret with the fmt package gives "[REDACTED]". The value is not reachable by
-// reflection-based printers and diff tools; it is still in the memory of the process, so this does
-// not protect it from the unsafe package, debuggers or memory dumps. A Secret is not comparable
-// with ==, and reflect.DeepEqual reports two Secrets that hold a value as different: compare the
-// exported fields and the result of Read instead.
+// Printing a Secret with the fmt package gives "[REDACTED]". Neither its reference nor its value is
+// reachable by reflection-based printers and diff tools; both are still in the memory of the
+// process, so this does not protect them from the unsafe package, debuggers or memory dumps. A
+// Secret is not comparable with ==, and reflect.DeepEqual reports two Secrets as different unless
+// both are zero: compare the results of Type, Key, Path, Encoding and Read instead.
 type Secret struct {
-	// Type indicates how the secret is stored
-	Type SecretType `json:"type,omitempty"`
-
-	// Key is the environment variable name (for Env) or the key within a file (for File)
-	Key string `json:"key,omitempty"`
-
-	// Path is the file path (for File type)
-	Path string `json:"path,omitempty"`
-
-	// Encoding specifies how the secret is encoded
-	Encoding *Encoding `json:"encoding,omitempty"`
+	// reference returns where the secret is stored (its type, key, path and encoding), and is nil
+	// for a zero Secret. It is a closure for the same reason as value: a reflection-based printer
+	// or diff tool that reaches a Secret without calling its methods sees neither the reference nor
+	// the value. UnmarshalJSON replaces it instead of changing what it returns.
+	reference func() reference
 
 	// value returns the secret value, and is nil for an empty one. The value is captured by a
 	// closure because reflection cannot reach the variables a closure captures: printers and diff
@@ -85,14 +80,19 @@ func (s *Secret) Read() string {
 
 // MarshalJSON implements json.Marshaler. A plain secret is written as its value; an env or file
 // secret is written as its reference object, without the value.
+//
+// MarshalJSON has a pointer receiver, so encoding/json calls it only where it can take the address
+// of the Secret (through a pointer, or in a slice); elsewhere, such as a Secret passed by value or
+// held in a map, it writes an empty object, because a Secret has no exported fields.
 func (s *Secret) MarshalJSON() ([]byte, error) {
-	switch s.Type {
+	ref := load(s.reference)
+	switch ref.secretType {
 	case SecretTypePlain, "":
 		return json.Marshal(s.Read())
 	case SecretTypeEnv, SecretTypeFile:
-		return marshalReference(s.Type, s.Key, s.Path, s.Encoding)
+		return marshalReference(ref)
 	default:
-		return nil, fmt.Errorf("%w: %s", ErrInvalidSecretType, s.Type)
+		return nil, fmt.Errorf("%w: %s", ErrInvalidSecretType, ref.secretType)
 	}
 }
 
@@ -113,7 +113,7 @@ func decodeSecret(data []byte) (Secret, error) {
 	// Try to unmarshal as a plain string first
 	var plain string
 	if err := json.Unmarshal(data, &plain); err == nil {
-		return Secret{Type: SecretTypePlain, value: valueOf(plain)}, nil
+		return Secret{reference: referenceOf(reference{secretType: SecretTypePlain}), value: valueOf(plain)}, nil
 	}
 
 	// Otherwise, unmarshal as an object
@@ -128,67 +128,60 @@ func decodeSecret(data []byte) (Secret, error) {
 		return Secret{}, ErrInvalidSecretType
 	}
 
-	decoded := Secret{Type: SecretType(typeVal)}
+	ref := reference{secretType: SecretType(typeVal)}
 
 	// Parse encoding if present
 	if encodingVal, ok := raw[fieldEncoding].(string); ok {
 		enc := Encoding(encodingVal)
-		decoded.Encoding = &enc
+		ref.encoding = &enc
 	}
 
-	var err error
-	switch decoded.Type {
+	var (
+		content string
+		err     error
+	)
+	switch ref.secretType {
 	case SecretTypeEnv:
-		err = decoded.unmarshalEnv(raw)
+		content, err = ref.readEnvObject(raw)
 	case SecretTypeFile:
-		err = decoded.unmarshalFile(raw)
+		content, err = ref.readFileObject(raw)
 	default:
-		err = fmt.Errorf("%w: %s", ErrInvalidSecretType, decoded.Type)
+		err = fmt.Errorf("%w: %s", ErrInvalidSecretType, ref.secretType)
 	}
 	if err != nil {
 		return Secret{}, err
 	}
 
-	return decoded, nil
+	return Secret{reference: referenceOf(ref), value: valueOf(content)}, nil
 }
 
-// unmarshalEnv loads a secret from the environment based on the provided raw JSON object.
-func (s *Secret) unmarshalEnv(raw map[string]any) error {
+// readEnvObject sets the key of an env reference from the raw JSON object, and returns the value
+// of the environment variable.
+func (ref *reference) readEnvObject(raw map[string]any) (string, error) {
 	key, ok := raw[fieldKey].(string)
 	if !ok {
-		return fmt.Errorf("%w: %w", ErrUnmarshallEnv, ErrInvalidKeyPath)
+		return "", fmt.Errorf("%w: %w", ErrUnmarshallEnv, ErrInvalidKeyPath)
 	}
-	s.Key = key
+	ref.key = key
 
-	content, err := readEnv(key, s.Encoding)
-	if err != nil {
-		return err
-	}
-
-	s.value = valueOf(content)
-	return nil
+	return readEnv(key, ref.encoding)
 }
 
-// unmarshalFile loads a secret from a file based on the provided raw JSON object.
-func (s *Secret) unmarshalFile(raw map[string]any) error {
+// readFileObject sets the path and the optional key of a file reference from the raw JSON object,
+// and returns the value read from the file.
+func (ref *reference) readFileObject(raw map[string]any) (string, error) {
 	path, ok := raw[fieldPath].(string)
 	if !ok {
-		return fmt.Errorf("%w: %w", ErrUnmarshallFile, ErrInvalidKeyPath)
+		return "", fmt.Errorf("%w: %w", ErrUnmarshallFile, ErrInvalidKeyPath)
 	}
-	s.Path = path
+	ref.path = path
 
 	// Optional key field
 	if keyVal, ok := raw[fieldKey].(string); ok {
-		s.Key = keyVal
+		ref.key = keyVal
 	}
 
-	content, err := readFile(s.Path, s.Key, s.Encoding, fileOptions{maxSize: DefaultMaxFileSize})
-	if err != nil {
-		return err
-	}
-
-	s.value = valueOf(content)
-	return nil
+	return readFile(ref.path, ref.key, ref.encoding, fileOptions{maxSize: DefaultMaxFileSize})
 }
 
 // decode decodes the content based on the encoding

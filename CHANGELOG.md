@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog (but simplified), and this project aims to follow Semantic Versioning once it is published.
 
+## 0.3.0
+
+- **Breaking change:** `Secret` and `Ref` hold their reference (type, variable name, file path, key and
+  encoding) in a function, as they do for their value, so that printers and diff tools that work by reflection
+  reach neither: `fmt` with a secret in an unexported struct field, with a secret reached through a nested
+  pointer and a verb that pointers do not support (such as `%s` or `%q`), or with `%p` on a secret passed by
+  value, and the failure diffs of test libraries, show only the addresses of functions. The exported fields
+  `Type`, `Key`, `Path` and `Encoding` are replaced by methods of the same names; `Encoding()` returns a copy,
+  or `nil` when there is none.
+- **Breaking change:** a `Ref` can no longer be built with a struct literal. Add `NewEnvRef` and `NewFileRef`,
+  which build an unresolved env or file `Ref` that behaves as a decoded one, with the `WithKey` (file only) and
+  `WithEncoding` options. The zero `Ref{}` is still the `Ref` of an omitted optional field.
+- **Breaking change:** `reflect.DeepEqual`, and the equality assertions of test libraries, report two secrets
+  as different unless both are zero, also for env and file `Ref`s that are not resolved: compare the results of
+  `Type`, `Key`, `Path`, `Encoding` and `Read`.
+- **Behaviour change:** a `Secret` that `encoding/json` cannot take the address of (passed by value, or held
+  in a map or in a field of a struct passed by value) is written as `{}`, since it has no exported fields.
+  Before, its exported fields were written. `MarshalJSON` itself writes the same output as before.
+- To migrate, replace `s.Type`, `s.Key`, `s.Path` and `s.Encoding` with `s.Type()`, `s.Key()`, `s.Path()` and
+  `s.Encoding()`, and `secret.Ref{Type: secret.SecretTypeFile, Path: p, Key: k}` with
+  `secret.NewFileRef(p, secret.WithKey(k))` (`secret.NewEnvRef(name)` for an env `Ref`). Marshal a
+  configuration that holds a `Secret` through a pointer to keep its references in the output. Check the calls
+  that take any value, such as `assert.Equal(t, secret.SecretTypeEnv, s.Type)`: they still compile with the
+  method value instead of its result, and fail only when they run.
+
 ## 0.2.1
 
 - Document that a `Secret` or a `Ref` reached through a pointer nested in the value being printed, with a

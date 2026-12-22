@@ -174,9 +174,9 @@ func TestRedactionInContainers(t *testing.T) {
 	}
 }
 
-// fmt prints unexported struct fields by reflection, without calling their methods: the exported
-// fields of a Ref, its reference, are printed there, but its value is not.
-func TestRefInUnexportedFieldPrintsNoValue(t *testing.T) {
+// fmt prints unexported struct fields by reflection, without calling their methods: the fields of
+// a Ref are functions, so neither its reference nor its value is printed.
+func TestRefInUnexportedFieldPrintsNoValueOrReference(t *testing.T) {
 	fixture := newRedactionFixture(t)
 
 	type holder struct {
@@ -185,17 +185,17 @@ func TestRefInUnexportedFieldPrintsNoValue(t *testing.T) {
 	}
 	refs := holder{plain: fixture.plainRef, env: fixture.envRef, file: fixture.fileRef, pointer: &fixture.envRef}
 
+	hidden := withHex(append(append([]string{}, fixture.values...), fixture.references...))
 	for _, value := range []any{refs, &refs, map[string]holder{"refs": refs}} {
 		for _, verb := range printVerbs {
 			printed := fmt.Sprintf(verb, value)
-			for _, text := range withHex(fixture.values) {
+			for _, text := range hidden {
 				require.NotContains(t, printed, text, verb)
 			}
 		}
 	}
 
-	printed := fmt.Sprintf("%+v", refs)
-	require.Contains(t, printed, envVariable, "the reference of an unexported Ref is printed")
+	require.Contains(t, fmt.Sprintf("%+v", refs), "plain:", "the unexported fields are printed by reflection")
 }
 
 // fmt does not call Format in these cases, which are the documented limits of the redaction.
@@ -230,27 +230,25 @@ func TestRedactionVerbExceptions(t *testing.T) {
 		}
 	})
 
-	t.Run("pointer verb on a value prints its fields by reflection, without the value", func(t *testing.T) {
+	t.Run("pointer verb on a value prints its fields by reflection, without reference or value", func(t *testing.T) {
 		values := []any{
 			fixture.plainSecret, fixture.envSecret, fixture.fileSecret,
 			fixture.plainRef, fixture.envRef, fixture.fileRef,
 		}
+		hidden := withHex(append(append([]string{}, fixture.values...), fixture.references...))
 		for _, value := range values {
 			printed := fmt.Sprintf("%p", value)
 			require.True(t, strings.HasPrefix(printed, "%!p("), printed)
-			for _, text := range withHex(fixture.values) {
+			for _, text := range hidden {
 				require.NotContains(t, printed, text)
 			}
 		}
-
-		require.Contains(t, fmt.Sprintf("%p", fixture.envSecret), envVariable, "the reference of a Secret is printed")
-		require.Contains(t, fmt.Sprintf("%p", fixture.envRef), envVariable, "the reference of a Ref is printed")
 	})
 }
 
-// fmt prints unexported struct fields by reflection, without calling their methods: the exported
-// fields of a Secret, its reference, are printed there, but its value is not.
-func TestSecretInUnexportedFieldPrintsNoValue(t *testing.T) {
+// fmt prints unexported struct fields by reflection, without calling their methods: the fields of
+// a Secret are functions, so neither its reference nor its value is printed.
+func TestSecretInUnexportedFieldPrintsNoValueOrReference(t *testing.T) {
 	fixture := newRedactionFixture(t)
 
 	type holder struct {
@@ -261,25 +259,23 @@ func TestSecretInUnexportedFieldPrintsNoValue(t *testing.T) {
 		plain: fixture.plainSecret, env: fixture.envSecret, file: fixture.fileSecret, pointer: &fixture.envSecret,
 	}
 
+	hidden := withHex(append(append([]string{}, fixture.values...), fixture.references...))
 	for _, value := range []any{secrets, &secrets, map[string]holder{"secrets": secrets}} {
 		for _, verb := range printVerbs {
 			printed := fmt.Sprintf(verb, value)
-			for _, text := range withHex(fixture.values) {
+			for _, text := range hidden {
 				require.NotContains(t, printed, text, verb)
 			}
 		}
 	}
 
-	printed := fmt.Sprintf("%+v", secrets)
-	require.Contains(t, printed, envVariable, "the reference of an unexported Secret is printed")
-	require.Contains(t, printed, fileKey, "the reference of an unexported Secret is printed")
+	require.Contains(t, fmt.Sprintf("%+v", secrets), "plain:", "the unexported fields are printed by reflection")
 }
 
 // When fmt reaches a secret through a pointer nested in the value being printed, and the verb is
 // one a pointer does not support, fmt reports a bad verb and prints the pointed-to value by
-// reflection without calling any method: the reference is shown, the value is not. %v and %+v print
-// only the address of the nested pointer. If this test fails because fmt changed, the sentence that
-// documents this case in docs/documentation.md and README.md can be removed.
+// reflection without calling any method: it finds only functions, so neither the reference nor the
+// value is shown. %v and %+v print only the address of the nested pointer.
 func TestRedactionNestedPointerBadVerb(t *testing.T) {
 	fixture := newRedactionFixture(t)
 
@@ -299,7 +295,7 @@ func TestRedactionNestedPointerBadVerb(t *testing.T) {
 	}
 
 	const orgName = "my-org"
-	path := fixture.fileSecret.Path
+	path := fixture.fileSecret.Path()
 	tests := []struct {
 		name       string
 		value      any
@@ -308,22 +304,22 @@ func TestRedactionNestedPointerBadVerb(t *testing.T) {
 		{
 			name:       "env secret",
 			value:      secretSettings{Name: orgName, Conn: &secretConnection{Token: fixture.envSecret}},
-			references: []string{envVariable},
+			references: []string{string(SecretTypeEnv), envVariable},
 		},
 		{
 			name:       "file secret",
 			value:      secretSettings{Name: orgName, Conn: &secretConnection{Token: fixture.fileSecret}},
-			references: []string{path, fileKey},
+			references: []string{string(SecretTypeFile), path, fileKey},
 		},
 		{
 			name:       "env ref",
 			value:      refSettings{Name: orgName, Conn: &refConnection{Token: fixture.envRef}},
-			references: []string{envVariable},
+			references: []string{string(SecretTypeEnv), envVariable},
 		},
 		{
 			name:       "file ref",
 			value:      refSettings{Name: orgName, Conn: &refConnection{Token: fixture.fileRef}},
-			references: []string{path, fileKey},
+			references: []string{string(SecretTypeFile), path, fileKey},
 		},
 	}
 
@@ -334,13 +330,13 @@ func TestRedactionNestedPointerBadVerb(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			hidden := withHex(append(append([]string{}, fixture.values...), test.references...))
+
 			for _, verb := range badVerbs {
 				printed := fmt.Sprintf(verb, test.value)
 				require.Contains(t, printed, "%!"+verb[1:]+"(", verb)
-				for _, text := range test.references {
-					require.Contains(t, printed, text, verb)
-				}
-				for _, text := range withHex(fixture.values) {
+				require.Contains(t, printed, orgName, verb)
+				for _, text := range hidden {
 					require.NotContains(t, printed, text, verb)
 				}
 			}
@@ -348,7 +344,7 @@ func TestRedactionNestedPointerBadVerb(t *testing.T) {
 			for _, verb := range addressVerbs {
 				printed := fmt.Sprintf(verb, test.value)
 				require.Contains(t, printed, "0x", verb)
-				for _, text := range withHex(append(append([]string{}, fixture.values...), test.references...)) {
+				for _, text := range hidden {
 					require.NotContains(t, printed, text, verb)
 				}
 			}

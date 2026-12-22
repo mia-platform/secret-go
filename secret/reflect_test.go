@@ -90,11 +90,11 @@ func TestReachableStrings(t *testing.T) {
 	)
 }
 
-// TestRefValueNotReachableByReflection guards against keeping the value of a Ref in a field that
-// is not a function, such as a string, a byte slice or a pointer to one. The walker skips
-// functions by construction, so this test cannot tell what a real tool does with the closure:
-// TestRefInUnexportedFieldPrintsNoValue checks that with the fmt package, and
-// TestFailureDiffShowsNoValue with the diff of an assertion library.
+// TestRefValueNotReachableByReflection guards against keeping the reference or the value of a Ref
+// in a field that is not a function, such as a string, a byte slice or a pointer to one. The
+// walker skips functions by construction, so this test cannot tell what a real tool does with the
+// closure: TestRefInUnexportedFieldPrintsNoValueOrReference checks that with the fmt package, and
+// TestFailureDiffShowsNoValueOrReference with the diff of an assertion library.
 func TestRefValueNotReachableByReflection(t *testing.T) {
 	fixture := newRedactionFixture(t)
 
@@ -106,18 +106,18 @@ func TestRefValueNotReachableByReflection(t *testing.T) {
 	}
 
 	tests := []struct {
-		name  string
-		ref   Ref
-		value string
+		name   string
+		ref    Ref
+		hidden []string
 	}{
-		{name: "plain", ref: fixture.plainRef, value: plainValue},
-		{name: "env", ref: fixture.envRef, value: envValue},
-		{name: "file", ref: fixture.fileRef, value: fileValue},
+		{name: "plain", ref: fixture.plainRef, hidden: []string{plainValue, string(SecretTypePlain)}},
+		{name: "env", ref: fixture.envRef, hidden: []string{envValue, string(SecretTypeEnv), envVariable}},
+		{name: "file", ref: fixture.fileRef, hidden: []string{fileValue, string(SecretTypeFile), fileKey}},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.value, test.ref.Read())
+			require.Equal(t, test.hidden[0], test.ref.Read())
 
 			ref := test.ref
 			unexported := holder{
@@ -125,16 +125,19 @@ func TestRefValueNotReachableByReflection(t *testing.T) {
 				list: []Ref{ref}, table: map[string]Ref{"token": ref},
 			}
 			for _, value := range []any{ref, &ref, unexported, &unexported} {
-				require.False(t, containsAny(reachableStrings(value), test.value))
+				reachable := reachableStrings(value)
+				for _, text := range test.hidden {
+					require.False(t, containsAny(reachable, text), text)
+				}
 			}
 		})
 	}
 }
 
-// TestSecretValueNotReachableByReflection guards against keeping the value of a Secret in a field
-// that is not a function, as TestRefValueNotReachableByReflection does for a Ref, with the same
-// limit: the checks with real tools are TestSecretInUnexportedFieldPrintsNoValue and
-// TestFailureDiffShowsNoValue.
+// TestSecretValueNotReachableByReflection guards against keeping the reference or the value of a
+// Secret in a field that is not a function, as TestRefValueNotReachableByReflection does for a
+// Ref, with the same limit: the checks with real tools are
+// TestSecretInUnexportedFieldPrintsNoValueOrReference and TestFailureDiffShowsNoValueOrReference.
 func TestSecretValueNotReachableByReflection(t *testing.T) {
 	fixture := newRedactionFixture(t)
 
@@ -148,24 +151,27 @@ func TestSecretValueNotReachableByReflection(t *testing.T) {
 	tests := []struct {
 		name   string
 		secret Secret
-		value  string
+		hidden []string
 	}{
-		{name: "plain", secret: fixture.plainSecret, value: plainValue},
-		{name: "env", secret: fixture.envSecret, value: envValue},
-		{name: "file", secret: fixture.fileSecret, value: fileValue},
+		{name: "plain", secret: fixture.plainSecret, hidden: []string{plainValue, string(SecretTypePlain)}},
+		{name: "env", secret: fixture.envSecret, hidden: []string{envValue, string(SecretTypeEnv), envVariable}},
+		{name: "file", secret: fixture.fileSecret, hidden: []string{fileValue, string(SecretTypeFile), fileKey}},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			secret := test.secret
-			require.Equal(t, test.value, secret.Read())
+			require.Equal(t, test.hidden[0], secret.Read())
 
 			unexported := holder{
 				plain: secret, env: secret, file: secret, pointer: &secret,
 				list: []Secret{secret}, table: map[string]Secret{"token": secret},
 			}
 			for _, value := range []any{secret, &secret, unexported, &unexported} {
-				require.False(t, containsAny(reachableStrings(value), test.value))
+				reachable := reachableStrings(value)
+				for _, text := range test.hidden {
+					require.False(t, containsAny(reachable, text), text)
+				}
 			}
 		})
 	}
@@ -181,8 +187,9 @@ func (r *failureRecorder) Errorf(format string, args ...any) {
 }
 
 // The diff that the assert package prints for two values that differ dumps every field by
-// reflection, without calling any method. It shows references, never values.
-func TestFailureDiffShowsNoValue(t *testing.T) {
+// reflection, without calling any method. It finds only functions in a Secret or a Ref, so it shows
+// neither references nor values.
+func TestFailureDiffShowsNoValueOrReference(t *testing.T) {
 	fixture := newRedactionFixture(t)
 
 	type config struct {
@@ -204,8 +211,8 @@ func TestFailureDiffShowsNoValue(t *testing.T) {
 	require.Len(t, recorder.messages, 3)
 
 	output := strings.Join(recorder.messages, "\n")
-	require.Contains(t, output, envVariable, "the diff is expected to dump the fields, references included")
-	for _, text := range withHex(fixture.values) {
+	require.Contains(t, output, "PlainRef", "the diff is expected to dump the fields")
+	for _, text := range withHex(append(append([]string{}, fixture.values...), fixture.references...)) {
 		require.NotContains(t, output, text)
 	}
 }

@@ -12,10 +12,12 @@ Go library for deserializing secrets from various sources (plain text, environme
   - JSON format with path-based key extraction (e.g., `key1.[0].nested`)
 - **Base64 encoding support**: Automatically decode base64-encoded secrets
 - **Automatic JSON deserialization**: Works seamlessly with `encoding/json`
-- **Deferred reading**: `secret.Ref` checks the reference while decoding and reads the value later, on demand
+- **Deferred reading**: `secret.Ref` checks the reference while decoding and reads the value later, on demand;
+  `NewEnvRef` and `NewFileRef` build one in code
 - **Redaction in `fmt`**: the `fmt` package prints `[REDACTED]` for a secret, without its value or its reference
   (variable name, file path, key), when it is a value, a pointer, an exported struct field or an element of a map
-  or a slice (see [What Redaction Covers](#what-redaction-covers) for the limits)
+  or a slice; printers and diff tools that work by reflection reach neither (see
+  [What Redaction Covers](#what-redaction-covers) for the limits)
 - **Bounded file reads**: only regular files are read, up to 1 MiB unless a `Ref` is resolved with another limit
 - **JSON Schema**: [`docs/secret.schema.json`](docs/secret.schema.json) describes the accepted shapes
 
@@ -86,6 +88,18 @@ fmt.Println(config.APIKey.Read())
 
 A plain string is the value itself: it is available right after decoding, and `Resolve` does nothing for it.
 
+A `Ref` can also be built in code, unresolved like a decoded one:
+
+```go
+token := secret.NewFileRef("/run/secrets/credentials.json", secret.WithKey("api.token"))
+if err := token.Resolve(); err != nil {
+    panic(err)
+}
+```
+
+`Type`, `Key`, `Path` and `Encoding` return the reference of a `Secret` or a `Ref`; they have no exported
+fields.
+
 `Resolve` changes the `Ref` it is called on, and a `Ref` has no synchronisation:
 
 - Resolve the `Ref` that is read afterwards, not a copy. `for _, ref := range refs { ref.Resolve() }` resolves
@@ -101,25 +115,21 @@ See the [Documentation](docs/documentation.md#ref) for the details.
 ## What Redaction Covers
 
 Redaction covers the `fmt` package: values, pointers, exported struct fields, maps and slices print
-`[REDACTED]`. It does not cover:
+`[REDACTED]`. Where `fmt` or another tool prints a secret by reflection instead of calling its methods (an
+unexported struct field, a nested pointer printed with a verb such as `%s`, the diff testify prints when an
+assertion fails), it finds only functions: the reference and the value are held by closures, which reflection
+cannot reach. Redaction does not cover:
 
-- **Unexported struct fields**: `fmt` reads them by reflection, without calling any method. A `Secret` or a
-  `Ref` there is printed with its reference (variable name, file path, key), but without its value.
-- **Nested pointers with a verb pointers do not support**: when `fmt` reaches a secret through a pointer
-  nested in the value being printed, with a verb such as `%s` or `%q`, it reports a bad verb and prints the
-  pointed-to value by reflection, with the reference of the secret but without its value. `go vet` reports
-  these calls when the format string is a constant.
 - **JSON output**: `Secret.MarshalJSON` writes the value of a plain secret when it is called through a pointer,
   and both types write the reference of an env or file secret. Marshalling a plain `Ref` is an error.
-- **Dump tools that bypass methods**, for example the diff testify prints when an assertion fails: they show
-  the reference of a secret, but not its value.
+- **Memory**: nothing here protects a reference or a value from the `unsafe` package, debuggers or memory
+  dumps.
 
-Keep configurations that hold secrets out of JSON loggers and dump tools. The value of a `Secret` or a `Ref` is
-not reachable by reflection-based printers and diff tools, but nothing here protects a value from the `unsafe`
-package, debuggers or memory dumps. See [Redaction](docs/documentation.md#redaction).
+Keep configurations that hold secrets out of JSON loggers. See [Redaction](docs/documentation.md#redaction).
 
-Because the value is held by a function, a `Secret` or a `Ref` cannot be compared with `==` or used as a map
-key, and `reflect.DeepEqual` reports two secrets that hold a value as different: compare the result of `Read`.
+Because the reference and the value are held by functions, a `Secret` or a `Ref` cannot be compared with `==`
+or used as a map key, and `reflect.DeepEqual` reports two secrets as different unless both are zero: compare
+the results of `Type`, `Key`, `Path`, `Encoding` and `Read`.
 
 ## License
 

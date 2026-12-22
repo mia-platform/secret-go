@@ -92,16 +92,17 @@ The two types treat a JSON `null` differently:
 `Secret` reads the value while it is decoded: decoding fails if the environment variable is not set, the file
 cannot be read, the key is missing or the value cannot be decoded.
 
-```go
-type Secret struct {
-    Type     SecretType
-    Key      string
-    Path     string
-    Encoding *Encoding
-}
-```
+A `Secret` holding a value is built only by decoding JSON. It has no exported fields: its reference and its
+value are returned by methods.
 
 - `Read() string` - Returns the secret content
+- `Type() SecretType` - Returns how the secret is stored: `SecretTypePlain`, `SecretTypeEnv` or
+  `SecretTypeFile`, or the empty string for a zero `Secret`
+- `Key() string` - Returns the environment variable name of an env secret, or the key within the file of a file
+  secret (empty when the file is read as a whole)
+- `Path() string` - Returns the file path of a file secret
+- `Encoding() *Encoding` - Returns the encoding, or `nil` when there is none. The result is a new copy:
+  changing it does not change the secret
 - `String() string`, `GoString() string`, `Format(fmt.State, rune)` - Return a redacted representation (see
   [Redaction](#redaction))
 - `MarshalJSON() ([]byte, error)` - Writes an env or file secret as its reference object, without the value.
@@ -109,24 +110,15 @@ type Secret struct {
 - `UnmarshalJSON([]byte) error` - Decodes the secret and reads its content. The `Secret` is replaced as a
   whole: nothing of a secret decoded into the same variable before is kept. On error it is left unchanged
 
-A `Secret` is not comparable with `==` and cannot be a map key (it holds a function), and `reflect.DeepEqual`,
-which the equality assertions of test libraries use, reports two secrets that hold a value as different. Compare
-the exported fields and the result of `Read` instead. A copy of a `Secret` keeps its value when the original
-is decoded again.
+A `Secret` is not comparable with `==` and cannot be a map key (it holds functions), and `reflect.DeepEqual`,
+which the equality assertions of test libraries use, reports two secrets as different unless both are zero.
+Compare the results of `Type`, `Key`, `Path`, `Encoding` and `Read` instead. A copy of a `Secret` keeps its
+value when the original is decoded again.
 
 ### Ref
 
-`Ref` is a secret whose value is read later, on demand. It has the same exported fields as `Secret` and
-accepts the same formats; its value is not exported.
-
-```go
-type Ref struct {
-    Type     SecretType
-    Key      string
-    Path     string
-    Encoding *Encoding
-}
-```
+`Ref` is a secret whose value is read later, on demand. It accepts the same formats as `Secret`, and has the
+same methods to return its reference: `Type`, `Key`, `Path` and `Encoding`. It has no exported fields.
 
 - `UnmarshalJSON([]byte) error` - Checks the shape only: it never reads an environment variable or a file. It
   fails on a missing or unknown `type`, an env reference without `key`, a file reference without `path`, an
@@ -150,9 +142,10 @@ type Ref struct {
   `null`. A plain `Ref` fails with `ErrMarshalLiteral`: its value is never written, and no placeholder is
   written in its place, so a configuration that is written and read back cannot end up with a different secret
 
-A `Ref` is not comparable with `==` (it holds a function), and `reflect.DeepEqual` reports two `Ref`s that
-hold a value as different. A copy of a `Ref` has the value the original had
-when it was copied, and keeps it when the original is resolved or decoded again.
+A `Ref` is not comparable with `==` (it holds functions), and `reflect.DeepEqual` reports two `Ref`s as
+different unless both are zero: compare the results of `Type`, `Key`, `Path`, `Encoding` and `Read`. A copy of
+a `Ref` has the value the original had when it was copied, and keeps it when the original is resolved or
+decoded again.
 
 ```go
 type Config struct {
@@ -168,6 +161,35 @@ if err := config.APIKey.Resolve(secret.TrimNewline()); err != nil {
 }
 token := config.APIKey.Read()
 ```
+
+#### Building a Ref in Code
+
+`NewEnvRef` and `NewFileRef` build an env or a file `Ref` without decoding JSON. The `Ref` they return is
+unresolved and behaves as a decoded one: `Resolve`, `Read`, `IsResolved`, `IsZero`, `IsLiteral` and
+`MarshalJSON` give the same results.
+
+- `NewEnvRef(key string, opts ...RefOption) Ref` - A `Ref` to the environment variable `key`, as
+  `{"type":"env","key":key}`
+- `NewFileRef(path string, opts ...RefOption) Ref` - A `Ref` to the file at `path`, as
+  `{"type":"file","path":path}`
+- `WithKey(key string) RefOption` - The key to read within the file (see [File](#file)). Only `NewFileRef`
+  uses it: the key of an env `Ref` is the variable name, given as the first argument, so `NewEnvRef` ignores
+  this option
+- `WithEncoding(encoding Encoding) RefOption` - The encoding of the content, such as `EncodingBase64`
+
+```go
+token := secret.NewFileRef("/run/secrets/credentials.json",
+    secret.WithKey("api.token"),
+    secret.WithEncoding(secret.EncodingBase64),
+)
+if err := token.Resolve(); err != nil {
+    return err
+}
+```
+
+The arguments are not checked: an empty variable name or path, or an unsupported encoding, makes `Resolve`
+fail with the errors of a decoded `Ref` that cannot be read, and `MarshalJSON` writes them as they are. A plain
+`Ref` is built by decoding a JSON string.
 
 #### Optional Secrets
 
@@ -269,9 +291,9 @@ same sentinels as `Secret.UnmarshalJSON`; `ErrMarshalLiteral` is returned by `Re
 
 Redaction covers the `fmt` package, where a secret prints as `[REDACTED]`. Where methods are not called (an
 unexported struct field, a nested pointer printed with a verb that pointers do not support, tools that dump
-values by reflection), the reference of a secret is printed, but not its value. JSON output is not redacted.
-Keep configurations that hold secrets out of JSON loggers and dump tools; the sections below say what each
-case prints.
+values by reflection), neither the reference nor the value of a secret is printed: both are held by closures,
+which reflection cannot reach. JSON output is not redacted. Keep configurations that hold secrets out of JSON
+loggers; the sections below say what each case prints.
 
 ### Printing
 
@@ -286,58 +308,32 @@ The exceptions, where `fmt` does not call `Format`:
 - `%T` prints the type name, `secret.Secret` or `secret.Ref`
 - `%p` prints the address of a pointer. Given a `Secret` or a `Ref` by value, which is a mistake that
   `go vet` does not report for these types, `fmt` prints the fields by reflection, as for an unexported field
-  (see [Unexported Fields and Reflection](#unexported-fields-and-reflection)): the reference is shown, the
-  value is not
+  (see [Unexported Fields and Reflection](#unexported-fields-and-reflection)): neither the reference nor the
+  value is shown
 - A nil `*Secret` or `*Ref` prints `<nil>`
 - Width and flags are ignored: `%20v` and `%-20s` print `[REDACTED]` without padding
 - A secret in an unexported struct field is printed by reflection (see
   [Unexported Fields and Reflection](#unexported-fields-and-reflection))
-- When `fmt` reaches a secret through a pointer nested in the value being printed, and the verb is one a
-  pointer does not support (such as `%s` or `%q`), `fmt` reports a bad verb and prints the pointed-to value by
-  reflection without calling any `Format` or `String` method. The output shows the reference (type, variable
-  name, path, key and encoding) but never the value. `go vet` reports these calls when the format string is a
-  constant. `%v` and `%+v` print the address of the nested pointer instead, and a secret held by value or
-  printed at the top level prints `[REDACTED]` with every verb
+- A secret reached through a pointer nested in the value being printed, with a verb that pointers do not
+  support (such as `%s` or `%q`), is printed by reflection too: `fmt` reports a bad verb and prints the
+  pointed-to value, showing the addresses of the functions of the secret
 
-For example, with `token` a resolved `Ref` that reads a whole file:
-
-```go
-type Connection struct {
-    Token secret.Ref
-}
-
-type Settings struct {
-    Org  string
-    Conn *Connection
-}
-
-settings := Settings{Org: "my-org", Conn: &Connection{Token: token}}
-fmt.Printf("%v\n", settings) // {my-org 0xc000010030}
-fmt.Printf("%s\n", settings) // {my-org %!s(*main.Connection=&{{file  /run/secrets/my-token <nil> 0x1009a3a50}})}
-```
-
-Outside these exceptions, neither the value nor the reference is printed: a variable name, a file path or a
-key tells a reader of the logs where the secret is, so it is kept out of printed output too. To show which
-reference a setting uses, print its exported fields (`Type`, `Key`, `Path`) on purpose.
+Neither the value nor the reference is printed in any of these cases: a variable name, a file path or a key
+tells a reader of the logs where the secret is, so it is kept out of printed output too. To show which
+reference a setting uses, print the results of `Type`, `Key` and `Path` on purpose.
 
 ### Unexported Fields and Reflection
 
 The `fmt` package prints the unexported fields of a struct by reflection, without calling their methods.
 Other tools do the same for every field, exported or not: dump and diff tools that walk a value and follow
 its pointers, such as the diff that testify prints when an assertion fails. `Secret` and `Ref` behave alike
-there:
+there: their only fields are functions, which hold the reference (type, variable name, file path, key and
+encoding) and the value in closures. Reflection-based printers and diff tools cannot reach the variables a
+closure captures, so they print the addresses of the functions, never the reference or the value.
 
-| Part | Printed by reflection |
-| --- | --- |
-| The reference (`Type`, `Key`, `Path`, `Encoding`) | Yes: these are exported fields |
-| The value | No: it is held by a closure, which is not reachable by reflection-based printers and diff tools. The address of the function is printed in its place |
-
-So a `Secret` or a `Ref` in an unexported field is printed by `fmt` with its reference but without its value.
-Keep the fields exported when the reference must stay out of the output too.
-
-The closure keeps the value away from code that only uses the `reflect` package. It does not protect it from
-the `unsafe` package, a debugger or a memory dump: the value is an ordinary string in the memory of the
-process.
+The closures keep the reference and the value away from code that only uses the `reflect` package. They do
+not protect them from the `unsafe` package, a debugger or a memory dump: they are ordinary strings in the
+memory of the process.
 
 ### JSON
 
@@ -347,7 +343,7 @@ given a configuration will write:
 
 | Type | Plain | Env or file |
 | --- | --- | --- |
-| `Secret` | The value, when `encoding/json` can call the pointer method: through a `*Secret`, in a slice, or in a field of a struct passed by pointer. Otherwise the exported fields are written, without the value | The reference |
+| `Secret` | The value, when `encoding/json` can call the pointer method: through a `*Secret`, in a slice, or in a field of a struct passed by pointer. Otherwise `{}`, because a `Secret` has no exported fields | The reference where `encoding/json` can call the pointer method; `{}` elsewhere |
 | `Ref` | The error `ErrMarshalLiteral`, which fails the whole `json.Marshal` call | The reference |
 
 A zero `Ref` is written as `null`.
@@ -375,11 +371,11 @@ After `Resolve`, a caller can match these errors with `errors.Is`:
 
 | Error | When |
 | --- | --- |
-| `ErrInvalidSecretType` | The `Type` is empty (a zero `Ref`, see [Optional Secrets](#optional-secrets)) or not supported |
+| `ErrInvalidSecretType` | The `Ref` has no type (a zero `Ref`, see [Optional Secrets](#optional-secrets)) |
 | `ErrUnmarshallEnv` | Any failure of an env `Ref`, together with one of the next three |
 | `ErrInvalidEnv` | The environment variable is not set |
 | `ErrDecodeFailed` | The value is not valid for its `encoding` (env or file) |
-| `ErrUnsupportedEncoding` | The `Encoding` field, set by hand, is not supported (env or file) |
+| `ErrUnsupportedEncoding` | The encoding given to `WithEncoding` is not supported (env or file) |
 | `ErrUnmarshallFile` | Any failure of a file `Ref`, together with one of the next ones or a file system error |
 | `ErrExtractKeyFailed` | The file cannot be parsed, or the `key` is not found in it or is not a string |
 | `ErrNotRegularFile` | The path is a directory, a named pipe, a device or a socket |
@@ -392,19 +388,19 @@ Other file system errors wrap `ErrUnmarshallFile` and the `*fs.PathError` return
 
 ## Security Notes
 
-- The actual secret content is not exported; `Read` is the way to get the value
+- Neither the secret content nor its reference is exported: `Read` returns the value, and `Type`, `Key`, `Path`
+  and `Encoding` return the reference
 - The `fmt` package prints `[REDACTED]` for a secret, without its value or reference, when it is a value, a
-  pointer, an exported struct field or an element of a map or a slice. A secret in an unexported struct field
-  is printed by reflection, with its reference but without its value, and so is a secret reached through a
-  pointer nested in the value being printed when the verb is one a pointer does not support, such as `%s` or
-  `%q` (see [Redaction](#redaction))
+  pointer, an exported struct field or an element of a map or a slice. Where it prints a secret by reflection
+  instead (an unexported struct field, a nested pointer printed with a verb that pointers do not support), it
+  shows neither the value nor the reference (see [Redaction](#redaction))
 - JSON output is not redacted: references are written for both types, and `Secret.MarshalJSON` writes the
   value of a plain secret. `Ref.MarshalJSON` never writes a value
 - Tools that print values without calling their methods, such as dump tools and the diffs of test libraries,
-  show the reference of a secret, not its value
-- Keep configurations that hold secrets out of JSON loggers and dump tools
-- The value of a `Secret` or a `Ref` is not reachable by reflection-based printers and diff tools; this is no
-  protection against the `unsafe` package, debuggers or memory dumps
+  show neither the reference nor the value of a secret
+- Keep configurations that hold secrets out of JSON loggers
+- The reference and the value of a `Secret` or a `Ref` are not reachable by reflection-based printers and diff
+  tools; this is no protection against the `unsafe` package, debuggers or memory dumps
 - Values cannot be wiped from memory: they are immutable Go strings, and copies of them exist in the buffers
   they were read through (the file content, the decoded JSON, the environment of the process), which this
   library and the caller do not control

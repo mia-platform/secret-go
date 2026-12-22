@@ -12,9 +12,14 @@
 // the same JSON formats but only checks the reference while it is decoded, and
 // reads the value later, when Resolve is called.
 //
-// Both types print as "[REDACTED]" with the fmt package. Unexported struct
-// fields, a nested pointer printed with a verb that pointers do not support
-// (such as %s) and tools that dump values by reflection show the reference of
-// a secret, but not its value, and JSON output is not redacted: see the
-// documentation of the repository for what is and is not redacted.
+// Both types keep their reference (type, variable name, file path, key and
+// encoding) and their value out of reach of reflection, and return them only
+// through methods: Type, Key, Path, Encoding and Read. NewEnvRef and NewFileRef
+// build a Ref in code.
+//
+// Both types print as "[REDACTED]" with the fmt package. Where fmt or another
+// tool dumps a secret by reflection instead, it shows neither the reference
+// nor the value. JSON output is not redacted: MarshalJSON writes the reference
+// of an env or file secret. See the documentation of the repository for what
+// is and is not redacted.
 package secret

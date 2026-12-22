@@ -32,7 +32,7 @@ func decodeRef(t *testing.T, input string) Ref {
 }
 
 func TestRefUnmarshalShapes(t *testing.T) {
-	base64Enc := EncodingBase64
+	plain := newTestRef(reference{secretType: SecretTypePlain})
 
 	tests := []struct {
 		name     string
@@ -44,40 +44,40 @@ func TestRefUnmarshalShapes(t *testing.T) {
 		{
 			name:     "plain string",
 			input:    `"my-secret-value"`,
-			expected: Ref{Type: SecretTypePlain},
+			expected: plain,
 			literal:  true,
 			value:    "my-secret-value",
 		},
 		{
 			name:     "empty plain string",
 			input:    `""`,
-			expected: Ref{Type: SecretTypePlain},
+			expected: plain,
 			literal:  true,
 		},
 		{
 			name:     "env",
 			input:    `{"type":"env","key":"MY_TOKEN"}`,
-			expected: Ref{Type: SecretTypeEnv, Key: "MY_TOKEN"},
+			expected: NewEnvRef("MY_TOKEN"),
 		},
 		{
 			name:     "env with encoding",
 			input:    `{"type":"env","key":"MY_TOKEN","encoding":"base64"}`,
-			expected: Ref{Type: SecretTypeEnv, Key: "MY_TOKEN", Encoding: &base64Enc},
+			expected: NewEnvRef("MY_TOKEN", WithEncoding(EncodingBase64)),
 		},
 		{
 			name:     "file",
 			input:    `{"type":"file","path":"/run/secrets/example-token"}`,
-			expected: Ref{Type: SecretTypeFile, Path: "/run/secrets/example-token"},
+			expected: NewFileRef("/run/secrets/example-token"),
 		},
 		{
 			name:     "file with key and encoding",
 			input:    `{"type":"file","path":"/run/secrets/example.json","key":"a.b","encoding":"base64"}`,
-			expected: Ref{Type: SecretTypeFile, Path: "/run/secrets/example.json", Key: "a.b", Encoding: &base64Enc},
+			expected: NewFileRef("/run/secrets/example.json", WithKey("a.b"), WithEncoding(EncodingBase64)),
 		},
 		{
 			name:     "file with empty key",
 			input:    `{"type":"file","path":"/run/secrets/example-token","key":""}`,
-			expected: Ref{Type: SecretTypeFile, Path: "/run/secrets/example-token"},
+			expected: NewFileRef("/run/secrets/example-token"),
 		},
 	}
 
@@ -85,10 +85,7 @@ func TestRefUnmarshalShapes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ref := decodeRef(t, test.input)
 
-			require.Equal(t, test.expected.Type, ref.Type)
-			require.Equal(t, test.expected.Key, ref.Key)
-			require.Equal(t, test.expected.Path, ref.Path)
-			require.Equal(t, test.expected.Encoding, ref.Encoding)
+			requireSameReference(t, test.expected, ref)
 			require.Equal(t, test.literal, ref.IsLiteral())
 			require.Equal(t, test.literal, ref.IsResolved(), "only a plain Ref has its value after decoding")
 			require.False(t, ref.IsZero())
@@ -155,7 +152,7 @@ func TestRefOptionalField(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"token":"","other":null}`), &decoded))
 	require.False(t, decoded.Token.IsZero(), "an empty string is a plain Ref, not a missing one")
 	require.True(t, decoded.Token.IsResolved())
-	require.Equal(t, SecretTypePlain, decoded.Other.Type, "Secret decodes null as an empty plain secret")
+	require.Equal(t, SecretTypePlain, decoded.Other.Type(), "Secret decodes null as an empty plain secret")
 	require.Empty(t, decoded.Other.Read())
 }
 
@@ -276,7 +273,8 @@ func TestRefUnmarshalReusedTarget(t *testing.T) {
 
 	ref := decodeRef(t, `{"type":"file","path":"/run/secrets/example-token","key":"a","encoding":"base64"}`)
 	require.NoError(t, json.Unmarshal([]byte(`{"type":"env","key":"MY_TOKEN"}`), &ref))
-	require.Equal(t, Ref{Type: SecretTypeEnv, Key: "MY_TOKEN"}, ref)
+	requireSameReference(t, NewEnvRef("MY_TOKEN"), ref)
+	require.False(t, ref.IsResolved())
 
 	require.NoError(t, ref.Resolve())
 	require.Equal(t, "env-value", ref.Read())
@@ -286,28 +284,26 @@ func TestRefUnmarshalReusedTarget(t *testing.T) {
 }
 
 func TestRefMarshalJSON(t *testing.T) {
-	base64Enc := EncodingBase64
-
 	tests := []struct {
 		name     string
 		ref      Ref
 		expected string
 	}{
 		{name: "zero", ref: Ref{}, expected: `null`},
-		{name: "env", ref: Ref{Type: SecretTypeEnv, Key: "MY_TOKEN"}, expected: `{"type":"env","key":"MY_TOKEN"}`},
+		{name: "env", ref: NewEnvRef("MY_TOKEN"), expected: `{"type":"env","key":"MY_TOKEN"}`},
 		{
 			name:     "env with encoding",
-			ref:      Ref{Type: SecretTypeEnv, Key: "MY_TOKEN", Encoding: &base64Enc},
+			ref:      NewEnvRef("MY_TOKEN", WithEncoding(EncodingBase64)),
 			expected: `{"type":"env","key":"MY_TOKEN","encoding":"base64"}`,
 		},
 		{
 			name:     "file",
-			ref:      Ref{Type: SecretTypeFile, Path: "/run/secrets/example-token"},
+			ref:      NewFileRef("/run/secrets/example-token"),
 			expected: `{"type":"file","path":"/run/secrets/example-token"}`,
 		},
 		{
 			name:     "file with key and encoding",
-			ref:      Ref{Type: SecretTypeFile, Path: "/run/secrets/example.json", Key: "a", Encoding: &base64Enc},
+			ref:      NewFileRef("/run/secrets/example.json", WithKey("a"), WithEncoding(EncodingBase64)),
 			expected: `{"type":"file","path":"/run/secrets/example.json","key":"a","encoding":"base64"}`,
 		},
 	}
@@ -363,7 +359,7 @@ func TestRefMarshalJSONPlainFails(t *testing.T) {
 			Token Ref `json:"token"`
 		}{Token: plain}},
 		{name: "map", value: map[string]Ref{"token": plain}},
-		{name: "hand-built", value: Ref{Type: SecretTypePlain}},
+		{name: "hand-built", value: newTestRef(reference{secretType: SecretTypePlain})},
 	}
 
 	for _, test := range tests {
@@ -377,7 +373,7 @@ func TestRefMarshalJSONPlainFails(t *testing.T) {
 }
 
 func TestRefMarshalJSONInvalidType(t *testing.T) {
-	_, err := json.Marshal(Ref{Type: "vault"})
+	_, err := json.Marshal(newTestRef(reference{secretType: "vault"}))
 	require.ErrorIs(t, err, ErrInvalidSecretType)
 }
 
@@ -388,8 +384,9 @@ func TestRefZeroValue(t *testing.T) {
 	require.True(t, ref.IsZero())
 	require.False(t, ref.IsResolved())
 
-	require.False(t, Ref{Type: SecretTypePlain}.IsZero())
-	require.False(t, Ref{Type: SecretTypeEnv, Key: "MY_TOKEN"}.IsZero())
-	require.False(t, Ref{Type: "vault"}.IsZero())
-	require.False(t, Ref{Type: "vault"}.IsResolved())
+	require.False(t, newTestRef(reference{secretType: SecretTypePlain}).IsZero())
+	require.False(t, NewEnvRef("MY_TOKEN").IsZero())
+	require.False(t, newTestRef(reference{secretType: "vault"}).IsZero())
+	require.False(t, newTestRef(reference{secretType: "vault"}).IsResolved())
+	require.True(t, newTestRef(reference{}).IsZero(), "a Ref without a type is zero")
 }

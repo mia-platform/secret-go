@@ -25,6 +25,9 @@ var nullJSON = []byte("null")
 // Unlike Secret, a Ref rejects unknown keys in a reference object, so a misspelled key such as
 // "pth" is an error instead of being ignored.
 //
+// NewEnvRef and NewFileRef build an env or file Ref in code, unresolved like a decoded one. Type,
+// Key, Path and Encoding return its reference.
+//
 // The zero Ref has no type: it is what an optional field that is omitted, or set to null, decodes
 // to. IsZero reports it, so that a caller can skip an optional secret instead of resolving it.
 //
@@ -37,27 +40,23 @@ var nullJSON = []byte("null")
 //
 // resolves nothing in refs: resolve through the index (refs[i].Resolve()) or through pointers.
 //
-// Printing a Ref with the fmt package gives "[REDACTED]". The value is not reachable by
-// reflection-based printers and diff tools; it is still in the memory of the process, so this does
-// not protect it from the unsafe package, debuggers or memory dumps. MarshalJSON writes the
-// reference of an env or file Ref, and fails for a plain Ref rather than writing its value.
+// Printing a Ref with the fmt package gives "[REDACTED]". Neither its reference nor its value is
+// reachable by reflection-based printers and diff tools; both are still in the memory of the
+// process, so this does not protect them from the unsafe package, debuggers or memory dumps.
+// MarshalJSON writes the reference of an env or file Ref, and fails for a plain Ref rather than
+// writing its value.
 //
-// A Ref is not comparable with ==, and has no synchronisation: Resolve must not be called on a Ref
-// that other goroutines are reading. To pick up a changed value in a running program, resolve a
-// new Ref (or a new configuration holding it) and publish it with the caller's own
-// synchronisation.
+// A Ref is not comparable with ==, and reflect.DeepEqual reports two Refs as different unless both
+// are zero: compare the results of Type, Key, Path, Encoding and Read instead. A Ref has no
+// synchronisation: Resolve must not be called on a Ref that other goroutines are reading. To pick
+// up a changed value in a running program, resolve a new Ref (or a new configuration holding it)
+// and publish it with the caller's own synchronisation.
 type Ref struct {
-	// Type indicates how the secret is stored
-	Type SecretType `json:"type,omitempty"`
-
-	// Key is the environment variable name (for Env) or the key within a file (for File)
-	Key string `json:"key,omitempty"`
-
-	// Path is the file path (for File type)
-	Path string `json:"path,omitempty"`
-
-	// Encoding specifies how the secret is encoded
-	Encoding *Encoding `json:"encoding,omitempty"`
+	// reference returns where the secret is stored (its type, key, path and encoding), and is nil
+	// for a zero Ref. It is a closure for the same reason as value: a reflection-based printer or
+	// diff tool that reaches a Ref without calling its methods sees neither the reference nor the
+	// value. UnmarshalJSON replaces it instead of changing what it returns.
+	reference func() reference
 
 	// value returns the secret value once known, and is nil before. The value is captured by a
 	// closure because reflection cannot reach the variables a closure captures: printers and diff
@@ -113,19 +112,19 @@ func (r Ref) Read() string {
 // IsLiteral reports whether the Ref was given as a plain string, so its value is in the
 // configuration itself rather than in an environment variable or a file.
 func (r Ref) IsLiteral() bool {
-	return r.Type == SecretTypePlain
+	return r.Type() == SecretTypePlain
 }
 
 // IsZero reports whether the Ref has no type, as a Ref that was never decoded: an optional field
 // that is omitted or null. Resolve fails for such a Ref.
 func (r Ref) IsZero() bool {
-	return r.Type == ""
+	return r.Type() == ""
 }
 
 // IsResolved reports whether Read returns the value of the Ref: always for a plain Ref, and after
 // a successful Resolve for an env or file Ref. It is false for a zero Ref.
 func (r Ref) IsResolved() bool {
-	switch r.Type {
+	switch r.Type() {
 	case SecretTypePlain:
 		return true
 	case SecretTypeEnv, SecretTypeFile:
@@ -155,20 +154,21 @@ func (r *Ref) Resolve(opts ...ResolveOption) error {
 		err   error
 	)
 
-	switch r.Type {
+	ref := load(r.reference)
+	switch ref.secretType {
 	case SecretTypePlain:
 		return nil
 	case SecretTypeEnv:
-		value, err = readEnv(r.Key, r.Encoding)
+		value, err = readEnv(ref.key, ref.encoding)
 	case SecretTypeFile:
-		value, err = readFile(r.Path, r.Key, r.Encoding, fileOptions{
+		value, err = readFile(ref.path, ref.key, ref.encoding, fileOptions{
 			trimNewline: options.trimNewline,
 			maxSize:     options.maxFileSize,
 		})
 	case "":
 		return fmt.Errorf("%w: the Ref is empty", ErrInvalidSecretType)
 	default:
-		return fmt.Errorf("%w: %s", ErrInvalidSecretType, r.Type)
+		return fmt.Errorf("%w: %s", ErrInvalidSecretType, ref.secretType)
 	}
 	if err != nil {
 		return err
@@ -182,13 +182,14 @@ func (r *Ref) Resolve(opts ...ResolveOption) error {
 // and a zero Ref as null. A plain Ref fails with ErrMarshalLiteral: writing its value would leak
 // it, and writing a placeholder would give output that decodes to a different secret.
 func (r Ref) MarshalJSON() ([]byte, error) {
-	switch r.Type {
+	ref := load(r.reference)
+	switch ref.secretType {
 	case "":
 		return nullJSON, nil
 	case SecretTypePlain:
 		return nil, ErrMarshalLiteral
 	default:
-		return marshalReference(r.Type, r.Key, r.Path, r.Encoding)
+		return marshalReference(ref)
 	}
 }
 
@@ -204,7 +205,7 @@ func (r *Ref) UnmarshalJSON(data []byte) error {
 
 	var plain string
 	if err := json.Unmarshal(data, &plain); err == nil {
-		*r = Ref{Type: SecretTypePlain, value: valueOf(plain)}
+		*r = Ref{reference: referenceOf(reference{secretType: SecretTypePlain}), value: valueOf(plain)}
 		return nil
 	}
 
@@ -218,40 +219,40 @@ func (r *Ref) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	*r = ref
+	*r = Ref{reference: referenceOf(ref)}
 	return nil
 }
 
-// parseRefObject checks a reference object and returns the Ref it describes, without its value.
-func parseRefObject(raw map[string]json.RawMessage) (Ref, error) {
+// parseRefObject checks a reference object and returns the reference it describes.
+func parseRefObject(raw map[string]json.RawMessage) (reference, error) {
 	typeVal, present, err := stringField(raw, fieldType)
 	if err != nil {
-		return Ref{}, fmt.Errorf("%w: %w", ErrInvalidSecretType, err)
+		return reference{}, fmt.Errorf("%w: %w", ErrInvalidSecretType, err)
 	}
 	if !present {
-		return Ref{}, ErrInvalidSecretType
+		return reference{}, ErrInvalidSecretType
 	}
 
-	ref := Ref{Type: SecretType(typeVal)}
+	ref := reference{secretType: SecretType(typeVal)}
 
-	switch ref.Type {
+	switch ref.secretType {
 	case SecretTypeEnv:
 		if err := ref.parseEnvObject(raw); err != nil {
-			return Ref{}, fmt.Errorf("%w: %w", ErrUnmarshallEnv, err)
+			return reference{}, fmt.Errorf("%w: %w", ErrUnmarshallEnv, err)
 		}
 	case SecretTypeFile:
 		if err := ref.parseFileObject(raw); err != nil {
-			return Ref{}, fmt.Errorf("%w: %w", ErrUnmarshallFile, err)
+			return reference{}, fmt.Errorf("%w: %w", ErrUnmarshallFile, err)
 		}
 	default:
-		return Ref{}, fmt.Errorf("%w: %s", ErrInvalidSecretType, ref.Type)
+		return reference{}, fmt.Errorf("%w: %s", ErrInvalidSecretType, ref.secretType)
 	}
 
 	return ref, nil
 }
 
 // parseEnvObject reads the fields of an env reference: a required key and an optional encoding.
-func (r *Ref) parseEnvObject(raw map[string]json.RawMessage) error {
+func (ref *reference) parseEnvObject(raw map[string]json.RawMessage) error {
 	if err := checkFields(raw, fieldType, fieldKey, fieldEncoding); err != nil {
 		return err
 	}
@@ -263,15 +264,15 @@ func (r *Ref) parseEnvObject(raw map[string]json.RawMessage) error {
 	if key == "" {
 		return fmt.Errorf("%w: missing %q", ErrInvalidKeyPath, fieldKey)
 	}
-	r.Key = key
+	ref.key = key
 
-	r.Encoding, err = parseEncoding(raw)
+	ref.encoding, err = parseEncoding(raw)
 	return err
 }
 
 // parseFileObject reads the fields of a file reference: a required path, an optional key and an
 // optional encoding.
-func (r *Ref) parseFileObject(raw map[string]json.RawMessage) error {
+func (ref *reference) parseFileObject(raw map[string]json.RawMessage) error {
 	if err := checkFields(raw, fieldType, fieldPath, fieldKey, fieldEncoding); err != nil {
 		return err
 	}
@@ -283,15 +284,15 @@ func (r *Ref) parseFileObject(raw map[string]json.RawMessage) error {
 	if path == "" {
 		return fmt.Errorf("%w: missing %q", ErrInvalidKeyPath, fieldPath)
 	}
-	r.Path = path
+	ref.path = path
 
 	key, _, err := stringField(raw, fieldKey)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidKeyPath, err)
 	}
-	r.Key = key
+	ref.key = key
 
-	r.Encoding, err = parseEncoding(raw)
+	ref.encoding, err = parseEncoding(raw)
 	return err
 }
 

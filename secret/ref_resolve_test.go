@@ -138,7 +138,7 @@ func TestRefResolveInvalidType(t *testing.T) {
 	require.EqualError(t, err, "missing or invalid secret type: the Ref is empty")
 	require.False(t, zero.IsResolved())
 
-	unknown := Ref{Type: "vault"}
+	unknown := newTestRef(reference{secretType: "vault"})
 	err = unknown.Resolve()
 	require.ErrorIs(t, err, ErrInvalidSecretType)
 	require.EqualError(t, err, "missing or invalid secret type: vault")
@@ -240,11 +240,11 @@ func TestRefResolveTrimNewline(t *testing.T) {
 			}
 			path := writeTestFile(t, fileName, test.content)
 
-			ref := Ref{Type: SecretTypeFile, Path: path, Key: test.key}
+			opts := []RefOption{WithKey(test.key)}
 			if test.encoding != "" {
-				encoding := Encoding(test.encoding)
-				ref.Encoding = &encoding
+				opts = append(opts, WithEncoding(Encoding(test.encoding)))
 			}
+			ref := NewFileRef(path, opts...)
 
 			require.NoError(t, ref.Resolve(TrimNewline()))
 			require.Equal(t, test.expected, ref.Read())
@@ -269,7 +269,7 @@ func TestRefResolveTrimNewline(t *testing.T) {
 
 func TestRefResolveFileSystemErrors(t *testing.T) {
 	t.Run("missing file", func(t *testing.T) {
-		ref := Ref{Type: SecretTypeFile, Path: filepath.Join(t.TempDir(), "missing.txt")}
+		ref := NewFileRef(filepath.Join(t.TempDir(), "missing.txt"))
 
 		err := ref.Resolve()
 		require.ErrorIs(t, err, ErrUnmarshallFile)
@@ -283,7 +283,7 @@ func TestRefResolveFileSystemErrors(t *testing.T) {
 
 		path := writeTestFile(t, "token.txt", "value")
 		require.NoError(t, os.Chmod(path, 0o000))
-		ref := Ref{Type: SecretTypeFile, Path: path}
+		ref := NewFileRef(path)
 
 		err := ref.Resolve()
 		require.ErrorIs(t, err, ErrUnmarshallFile)
