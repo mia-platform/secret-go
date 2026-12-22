@@ -20,7 +20,7 @@ func TestPlainSecret(t *testing.T) {
 	err := json.Unmarshal([]byte(input), &secret)
 	require.NoError(t, err, "failed to unmarshal")
 
-	require.Equal(t, SecretTypePlain, secret.Type, "expected type Plain")
+	require.Equal(t, SecretTypePlain, secret.Type(), "expected type Plain")
 	require.Equal(t, "my-secret-value", secret.Read(), "expected content 'my-secret-value'")
 }
 
@@ -37,8 +37,8 @@ func TestEnvSecret(t *testing.T) {
 	err := json.Unmarshal([]byte(input), &secret)
 	require.NoError(t, err, "failed to unmarshal")
 
-	require.Equal(t, SecretTypeEnv, secret.Type, "expected type Env")
-	require.Equal(t, "MY_SECRET_INFO", secret.Key, "expected key 'MY_SECRET_INFO'")
+	require.Equal(t, SecretTypeEnv, secret.Type(), "expected type Env")
+	require.Equal(t, "MY_SECRET_INFO", secret.Key(), "expected key 'MY_SECRET_INFO'")
 	require.Equal(t, "my-secret-value", secret.Read(), "expected content 'my-secret-value'")
 }
 
@@ -78,7 +78,7 @@ func TestFileSecretFullContent(t *testing.T) {
 	err = json.Unmarshal([]byte(input), &secret)
 	require.NoError(t, err, "failed to unmarshal")
 
-	require.Equal(t, SecretTypeFile, secret.Type, "expected type File")
+	require.Equal(t, SecretTypeFile, secret.Type(), "expected type File")
 	require.Equal(t, content, secret.Read(), "expected content")
 }
 
@@ -156,27 +156,18 @@ func TestSecretMarshalJSON(t *testing.T) {
 		expected string
 	}{
 		{
-			name: "plain secret",
-			secret: Secret{
-				Type:  SecretTypePlain,
-				value: valueOf("my-secret"),
-			},
+			name:     "plain secret",
+			secret:   newTestSecret(reference{secretType: SecretTypePlain}, valueOf("my-secret")),
 			expected: `"my-secret"`,
 		},
 		{
-			name: "env secret",
-			secret: Secret{
-				Type: SecretTypeEnv,
-				Key:  "MY_VAR",
-			},
+			name:     "env secret",
+			secret:   newTestSecret(reference{secretType: SecretTypeEnv, key: "MY_VAR"}, nil),
 			expected: `{"key":"MY_VAR","type":"env"}`,
 		},
 		{
-			name: "file secret",
-			secret: Secret{
-				Type: SecretTypeFile,
-				Path: "/path/to/file",
-			},
+			name:     "file secret",
+			secret:   newTestSecret(reference{secretType: SecretTypeFile, path: "/path/to/file"}, nil),
 			expected: `{"path":"/path/to/file","type":"file"}`,
 		},
 	}
@@ -208,28 +199,18 @@ func TestSecretString(t *testing.T) {
 		expected string
 	}{
 		{
-			name: "plain secret",
-			secret: Secret{
-				Type:  SecretTypePlain,
-				value: valueOf("my-secret"),
-			},
+			name:     "plain secret",
+			secret:   newTestSecret(reference{secretType: SecretTypePlain}, valueOf("my-secret")),
 			expected: "[REDACTED]",
 		},
 		{
-			name: "env secret",
-			secret: Secret{
-				Type: SecretTypeEnv,
-				Key:  "MY_VAR",
-			},
+			name:     "env secret",
+			secret:   newTestSecret(reference{secretType: SecretTypeEnv, key: "MY_VAR"}, nil),
 			expected: "[REDACTED]",
 		},
 		{
-			name: "file secret",
-			secret: Secret{
-				Type: SecretTypeFile,
-				Path: "/path/to/file",
-				Key:  "MY_KEY",
-			},
+			name:     "file secret",
+			secret:   newTestSecret(reference{secretType: SecretTypeFile, key: "MY_KEY", path: "/path/to/file"}, nil),
 			expected: "[REDACTED]",
 		},
 	}
@@ -300,15 +281,15 @@ func TestSecretInConfig(t *testing.T) {
 
 	// Verify database password from env
 	require.Equal(t, "my-db-password", config.Database.Password.Read(), "expected DB password 'my-db-password'")
-	require.Equal(t, SecretTypeEnv, config.Database.Password.Type, "expected DB password type Env")
+	require.Equal(t, SecretTypeEnv, config.Database.Password.Type(), "expected DB password type Env")
 
 	// Verify API key from file
 	require.Equal(t, "secret-api-key-123", config.API.APIKey.Read(), "expected API key 'secret-api-key-123'")
-	require.Equal(t, SecretTypeFile, config.API.APIKey.Type, "expected API key type File")
+	require.Equal(t, SecretTypeFile, config.API.APIKey.Type(), "expected API key type File")
 
 	// Verify plain token
 	require.Equal(t, "plain-text-token-value", config.Token.Read(), "expected token 'plain-text-token-value'")
-	require.Equal(t, SecretTypePlain, config.Token.Type, "expected token type Plain")
+	require.Equal(t, SecretTypePlain, config.Token.Type(), "expected token type Plain")
 
 	// Test that non-secret fields still work
 	require.Equal(t, "localhost", config.Database.Host, "expected host 'localhost'")
@@ -580,22 +561,13 @@ func TestSecretMarshalJSONWithEncoding(t *testing.T) {
 		expected string
 	}{
 		{
-			name: "env with encoding",
-			secret: Secret{
-				Type:     SecretTypeEnv,
-				Key:      "MY_VAR",
-				Encoding: &base64Enc,
-			},
+			name:     "env with encoding",
+			secret:   newTestSecret(reference{secretType: SecretTypeEnv, key: "MY_VAR", encoding: &base64Enc}, nil),
 			expected: `{"key":"MY_VAR","type":"env","encoding":"base64"}`,
 		},
 		{
-			name: "file with key and encoding",
-			secret: Secret{
-				Type:     SecretTypeFile,
-				Path:     "/path/to/file",
-				Key:      "MY_KEY",
-				Encoding: &base64Enc,
-			},
+			name:     "file with key and encoding",
+			secret:   newTestSecret(reference{secretType: SecretTypeFile, key: "MY_KEY", path: "/path/to/file", encoding: &base64Enc}, nil),
 			expected: `{"path":"/path/to/file","type":"file","key":"MY_KEY","encoding":"base64"}`,
 		},
 	}
@@ -610,20 +582,17 @@ func TestSecretMarshalJSONWithEncoding(t *testing.T) {
 }
 
 func TestSecretMarshalJSONInvalidType(t *testing.T) {
-	secret := Secret{Type: "nope"}
+	secret := newTestSecret(reference{secretType: "nope"}, nil)
 	_, err := json.Marshal(&secret)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrInvalidSecretType)
 }
 
 func TestSecretStringEdgeCases(t *testing.T) {
-	fileSecret := Secret{
-		Type: SecretTypeFile,
-		Path: "/path/to/file",
-	}
+	fileSecret := newTestSecret(reference{secretType: SecretTypeFile, path: "/path/to/file"}, nil)
 	require.Equal(t, "[REDACTED]", fileSecret.String())
 
-	unknownSecret := Secret{Type: "unknown"}
+	unknownSecret := newTestSecret(reference{secretType: "unknown"}, nil)
 	require.Equal(t, "[REDACTED]", unknownSecret.String())
 }
 
@@ -678,12 +647,12 @@ func TestSecretUnmarshalReusedTarget(t *testing.T) {
 	var secret Secret
 	err := json.Unmarshal([]byte(`{"type":"env","key":"REUSE_ENV"}`), &secret)
 	require.NoError(t, err)
-	require.Equal(t, SecretTypeEnv, secret.Type)
+	require.Equal(t, SecretTypeEnv, secret.Type())
 	require.Equal(t, "reuse-value", secret.Read())
 
 	err = json.Unmarshal([]byte(`"plain-value"`), &secret)
 	require.NoError(t, err)
-	require.Equal(t, SecretTypePlain, secret.Type)
+	require.Equal(t, SecretTypePlain, secret.Type())
 	require.Equal(t, "plain-value", secret.Read())
 	require.Equal(t, "[REDACTED]", secret.String())
 }

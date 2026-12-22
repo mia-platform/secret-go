@@ -38,7 +38,8 @@ func (s Secret) GoString() string {
 // field of a struct. Width and flags are ignored. fmt does not call Format for %T and %p, for a
 // nil pointer, which it prints as "<nil>", for unexported struct fields, or when it reaches the
 // secret through a pointer nested in the value being printed with a verb that pointers do not
-// support, such as %s or %q: it then prints the reference by reflection, without the value.
+// support, such as %s or %q. It then prints the Secret by reflection, which reaches neither the
+// reference nor the value: only the addresses of the functions that hold them.
 func (s Secret) Format(f fmt.State, verb rune) {
 	writeRedacted(f, verb)
 }
@@ -59,7 +60,8 @@ func (r Ref) GoString() string {
 // field of a struct. Width and flags are ignored. fmt does not call Format for %T and %p, for a
 // nil pointer, which it prints as "<nil>", for unexported struct fields, or when it reaches the
 // secret through a pointer nested in the value being printed with a verb that pointers do not
-// support, such as %s or %q: it then prints the reference by reflection, without the value.
+// support, such as %s or %q. It then prints the Ref by reflection, which reaches neither the
+// reference nor the value: only the addresses of the functions that hold them.
 func (r Ref) Format(f fmt.State, verb rune) {
 	writeRedacted(f, verb)
 }

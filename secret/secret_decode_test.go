@@ -11,15 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// requireSecret checks the exported fields and the value of secret. A Secret that holds a value
-// cannot be compared as a whole: it holds a function.
-func requireSecret(t *testing.T, expected Secret, value string, secret Secret) {
+// requireSecret checks the reference and the value of secret. A Secret that is not zero cannot be
+// compared as a whole: it holds functions.
+func requireSecret(t *testing.T, expected reference, value string, secret Secret) {
 	t.Helper()
 
-	require.Equal(t, expected.Type, secret.Type)
-	require.Equal(t, expected.Key, secret.Key)
-	require.Equal(t, expected.Path, secret.Path)
-	require.Equal(t, expected.Encoding, secret.Encoding)
+	requireSameReference(t, newTestSecret(expected, nil), secret)
 	require.Equal(t, value, secret.Read())
 }
 
@@ -36,7 +33,7 @@ func TestSecretUnmarshalReplacesPreviousSecret(t *testing.T) {
 		var secret Secret
 		require.NoError(t, json.Unmarshal([]byte(fileInput), &secret))
 		require.Equal(t, "file-value", secret.Read())
-		require.NotNil(t, secret.Encoding)
+		require.NotNil(t, secret.Encoding())
 		return secret
 	}
 
@@ -44,10 +41,10 @@ func TestSecretUnmarshalReplacesPreviousSecret(t *testing.T) {
 		secret := decodeFile(t)
 
 		require.NoError(t, json.Unmarshal([]byte(`{"type":"env","key":"MY_TOKEN"}`), &secret))
-		require.Equal(t, SecretTypeEnv, secret.Type)
-		require.Equal(t, "MY_TOKEN", secret.Key)
-		require.Empty(t, secret.Path)
-		require.Nil(t, secret.Encoding, "the encoding of the previous secret must not be applied")
+		require.Equal(t, SecretTypeEnv, secret.Type())
+		require.Equal(t, "MY_TOKEN", secret.Key())
+		require.Empty(t, secret.Path())
+		require.Nil(t, secret.Encoding(), "the encoding of the previous secret must not be applied")
 		require.Equal(t, "env-value", secret.Read())
 	})
 
@@ -55,7 +52,7 @@ func TestSecretUnmarshalReplacesPreviousSecret(t *testing.T) {
 		secret := decodeFile(t)
 
 		require.NoError(t, json.Unmarshal([]byte(`"plain-value"`), &secret))
-		requireSecret(t, Secret{Type: SecretTypePlain}, "plain-value", secret)
+		requireSecret(t, reference{secretType: SecretTypePlain}, "plain-value", secret)
 	})
 
 	t.Run("file with key then file without key", func(t *testing.T) {
@@ -63,7 +60,7 @@ func TestSecretUnmarshalReplacesPreviousSecret(t *testing.T) {
 		whole := writeTestFile(t, "token.txt", "whole-value")
 
 		require.NoError(t, json.Unmarshal([]byte(`{"type":"file","path":"`+whole+`"}`), &secret))
-		requireSecret(t, Secret{Type: SecretTypeFile, Path: whole}, "whole-value", secret)
+		requireSecret(t, reference{secretType: SecretTypeFile, path: whole}, "whole-value", secret)
 	})
 
 	t.Run("in a reused configuration", func(t *testing.T) {
@@ -72,7 +69,7 @@ func TestSecretUnmarshalReplacesPreviousSecret(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(`{"token":`+fileInput+`}`), &config))
 		require.NoError(t, json.Unmarshal([]byte(`{"token":{"type":"env","key":"MY_TOKEN"}}`), &config))
-		requireSecret(t, Secret{Type: SecretTypeEnv, Key: "MY_TOKEN"}, "env-value", config.Token)
+		requireSecret(t, reference{secretType: SecretTypeEnv, key: "MY_TOKEN"}, "env-value", config.Token)
 	})
 }
 
@@ -100,13 +97,13 @@ func TestSecretUnmarshalFailureKeepsPreviousSecret(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(`{"type":"env","key":"MY_TOKEN"}`), &secret))
 
 			require.Error(t, json.Unmarshal([]byte(test.input), &secret))
-			requireSecret(t, Secret{Type: SecretTypeEnv, Key: "MY_TOKEN"}, "env-value", secret)
+			requireSecret(t, reference{secretType: SecretTypeEnv, key: "MY_TOKEN"}, "env-value", secret)
 		})
 	}
 }
 
 // encoding/json calls MarshalJSON, a pointer method, only where it can take the address of the
-// Secret: elsewhere it writes the exported fields, which never hold the value.
+// Secret: elsewhere it writes an empty object, because a Secret has no exported fields.
 func TestSecretMarshalJSONByValueAndByPointer(t *testing.T) {
 	var secret Secret
 	require.NoError(t, json.Unmarshal([]byte(`"plain-value"`), &secret))
@@ -121,11 +118,11 @@ func TestSecretMarshalJSONByValueAndByPointer(t *testing.T) {
 		expected string
 	}{
 		{name: "pointer", value: &secret, expected: `"plain-value"`},
-		{name: "value", value: secret, expected: `{"type":"plain"}`},
+		{name: "value", value: secret, expected: `{}`},
 		{name: "field of a struct pointer", value: &config{Token: secret}, expected: `{"token":"plain-value"}`},
-		{name: "field of a struct value", value: config{Token: secret}, expected: `{"token":{"type":"plain"}}`},
+		{name: "field of a struct value", value: config{Token: secret}, expected: `{"token":{}}`},
 		{name: "slice", value: []Secret{secret}, expected: `["plain-value"]`},
-		{name: "map", value: map[string]Secret{"token": secret}, expected: `{"token":{"type":"plain"}}`},
+		{name: "map", value: map[string]Secret{"token": secret}, expected: `{"token":{}}`},
 	}
 
 	for _, test := range tests {

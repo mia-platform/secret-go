@@ -34,7 +34,7 @@ func TestNamedPipeIsRejectedWithoutBlocking(t *testing.T) {
 			return err
 		}},
 		{name: "ref", read: func() error {
-			ref := Ref{Type: SecretTypeFile, Path: path}
+			ref := NewFileRef(path)
 			return ref.Resolve()
 		}},
 	}
@@ -70,6 +70,6 @@ func TestDeviceIsRejected(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnmarshallFile)
 	require.ErrorIs(t, err, ErrNotRegularFile)
 
-	ref := Ref{Type: SecretTypeFile, Path: os.DevNull}
+	ref := NewFileRef(os.DevNull)
 	require.ErrorIs(t, ref.Resolve(), ErrNotRegularFile)
 }

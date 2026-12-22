@@ -36,7 +36,7 @@ func TestFileSizeLimit(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, secret.Read(), int(DefaultMaxFileSize))
 
-		ref := Ref{Type: SecretTypeFile, Path: path}
+		ref := NewFileRef(path)
 		require.NoError(t, ref.Resolve())
 		require.Len(t, ref.Read(), int(DefaultMaxFileSize))
 	})
@@ -49,7 +49,7 @@ func TestFileSizeLimit(t *testing.T) {
 		require.ErrorIs(t, err, ErrFileTooLarge)
 		require.ErrorContains(t, err, path)
 
-		ref := Ref{Type: SecretTypeFile, Path: path}
+		ref := NewFileRef(path)
 		refErr := ref.Resolve()
 		require.ErrorIs(t, refErr, ErrUnmarshallFile)
 		require.ErrorIs(t, refErr, ErrFileTooLarge)
@@ -67,7 +67,7 @@ func TestFileSizeLimit(t *testing.T) {
 
 func TestRefResolveMaxFileSize(t *testing.T) {
 	path := writeTestFile(t, "token.txt", "12345678")
-	ref := Ref{Type: SecretTypeFile, Path: path}
+	ref := NewFileRef(path)
 
 	t.Run("content at the limit is read", func(t *testing.T) {
 		require.NoError(t, ref.Resolve(MaxFileSize(8)))
@@ -84,7 +84,7 @@ func TestRefResolveMaxFileSize(t *testing.T) {
 
 	t.Run("a larger limit than the default", func(t *testing.T) {
 		large := writeTestFile(t, "large.txt", strings.Repeat("a", int(DefaultMaxFileSize)+1))
-		largeRef := Ref{Type: SecretTypeFile, Path: large}
+		largeRef := NewFileRef(large)
 
 		require.ErrorIs(t, largeRef.Resolve(), ErrFileTooLarge)
 		require.NoError(t, largeRef.Resolve(MaxFileSize(2*DefaultMaxFileSize)))
@@ -104,7 +104,7 @@ func TestRefResolveMaxFileSize(t *testing.T) {
 	})
 
 	t.Run("the limit applies before the trailing newline is removed", func(t *testing.T) {
-		withNewline := Ref{Type: SecretTypeFile, Path: writeTestFile(t, "token.txt", "1234\n")}
+		withNewline := NewFileRef(writeTestFile(t, "token.txt", "1234\n"))
 
 		require.ErrorIs(t, withNewline.Resolve(MaxFileSize(4), TrimNewline()), ErrFileTooLarge)
 		require.NoError(t, withNewline.Resolve(MaxFileSize(5), TrimNewline()))
@@ -133,7 +133,7 @@ func TestFileMustBeRegular(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotRegularFile)
 		require.ErrorContains(t, err, path)
 
-		ref := Ref{Type: SecretTypeFile, Path: path}
+		ref := NewFileRef(path)
 		refErr := ref.Resolve()
 		require.ErrorIs(t, refErr, ErrUnmarshallFile)
 		require.ErrorIs(t, refErr, ErrNotRegularFile)
@@ -151,7 +151,7 @@ func TestFileMustBeRegular(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "linked-value", secret.Read())
 
-		ref := Ref{Type: SecretTypeFile, Path: link}
+		ref := NewFileRef(link)
 		require.NoError(t, ref.Resolve())
 		require.Equal(t, "linked-value", ref.Read())
 	})
@@ -162,7 +162,7 @@ func TestFileMustBeRegular(t *testing.T) {
 			t.Skipf("symbolic links cannot be created here: %v", err)
 		}
 
-		ref := Ref{Type: SecretTypeFile, Path: link}
+		ref := NewFileRef(link)
 		require.ErrorIs(t, ref.Resolve(), ErrNotRegularFile)
 	})
 
@@ -172,7 +172,7 @@ func TestFileMustBeRegular(t *testing.T) {
 			t.Skipf("symbolic links cannot be created here: %v", err)
 		}
 
-		ref := Ref{Type: SecretTypeFile, Path: link}
+		ref := NewFileRef(link)
 		err := ref.Resolve()
 		require.ErrorIs(t, err, ErrUnmarshallFile)
 		require.ErrorIs(t, err, os.ErrNotExist)
@@ -210,7 +210,7 @@ func TestINIValuesAreReadAsWritten(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, test.expected, secret.Read())
 
-			ref := Ref{Type: SecretTypeFile, Path: path, Key: "MY_KEY"}
+			ref := NewFileRef(path, WithKey("MY_KEY"))
 			require.NoError(t, ref.Resolve())
 			require.Equal(t, test.expected, ref.Read())
 		})

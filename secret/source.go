@@ -135,23 +135,23 @@ func trimOneNewline(content string) string {
 }
 
 // marshalReference writes the JSON object of an env or file reference: never the value.
-func marshalReference(secretType SecretType, key, path string, encoding *Encoding) ([]byte, error) {
-	m := map[string]any{fieldType: string(secretType)}
+func marshalReference(ref reference) ([]byte, error) {
+	m := map[string]any{fieldType: string(ref.secretType)}
 
-	switch secretType {
+	switch ref.secretType {
 	case SecretTypeEnv:
-		m[fieldKey] = key
+		m[fieldKey] = ref.key
 	case SecretTypeFile:
-		m[fieldPath] = path
-		if key != "" {
-			m[fieldKey] = key
+		m[fieldPath] = ref.path
+		if ref.key != "" {
+			m[fieldKey] = ref.key
 		}
 	default:
-		return nil, fmt.Errorf("%w: %s", ErrInvalidSecretType, secretType)
+		return nil, fmt.Errorf("%w: %s", ErrInvalidSecretType, ref.secretType)
 	}
 
-	if encoding != nil {
-		m[fieldEncoding] = *encoding
+	if ref.encoding != nil {
+		m[fieldEncoding] = *ref.encoding
 	}
 	return json.Marshal(m)
 }
